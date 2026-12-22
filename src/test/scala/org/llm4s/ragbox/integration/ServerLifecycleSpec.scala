@@ -85,8 +85,9 @@ class ServerLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFixture
   private def status(server: Server): IO[IngestionStatusResponse] =
     call[IngestionStatusResponse](server, Method.GET, "/api/v1/ingest/status")
 
+  /** Until connections are refused. One made just as the port closes can get no answer: try again then. */
   private def awaitClosed(server: Server): IO[Unit] =
-    eventually(call[String](server, Method.GET, "/health/live").attempt)(_.isLeft).void
+    eventually(call[String](server, Method.GET, "/health/live").attempt.timeoutTo(2.seconds, IO.pure(Right("no answer"))))(_.isLeft).void
 
   "Startup ingestion" should "not hold up the server or the schedule, whose runs are skipped meanwhile" in withContainers { pg =>
     val (during, later, done) = withGate(pg) { (db, gate) =>
