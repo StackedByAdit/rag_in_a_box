@@ -30,12 +30,15 @@ jobs:
       - name: Setup sbt
         uses: sbt/setup-sbt@v1
 
-      # The repository holds no jars, so put the runtime ones (not the test ones) where the scan finds them
+      # The repository holds no jars, so put the runtime ones (not the test ones) where the scan finds
+      # them. The poms beside them say what each jar is; without them the scan asks Maven Central,
+      # which limits how often a runner may ask.
       - name: Stage the runtime jars
         run: |
           set -euo pipefail
           mkdir -p target/runtime-jars
-          sbt -batch "export Runtime/managedClasspath" | grep '^/' | tr ':' '\n' | xargs cp -t target/runtime-jars
+          sbt -batch "export Runtime/managedClasspath" | grep '^/' | tr ':' '\n' > /tmp/jars.txt
+          sed 's/\.jar$/.pom/' /tmp/jars.txt | cat /tmp/jars.txt - | xargs cp -t target/runtime-jars
 
       - name: Run dependency check
         # Pinned to a commit: the action's only release tags date from 2021
@@ -52,6 +55,7 @@ jobs:
             --suppression suppression.xml
             --failOnCVSS 9
             --enableExperimental
+            --disableCentral
             --format JSON
 
       # Without this, a scan that no longer sees the jars would pass
@@ -60,7 +64,7 @@ jobs:
           set -euo pipefail
           jq -r '.dependencies[] | .fileName, .relatedDependencies[]?.fileName' \
             reports/dependency-check-report.json | sort -u > /tmp/scanned.txt
-          ls target/runtime-jars | sort > /tmp/staged.txt
+          ls target/runtime-jars | grep '\.jar$' | sort > /tmp/staged.txt
           missing=$(comm -23 /tmp/staged.txt /tmp/scanned.txt)
           if [ -n "$missing" ]; then echo "Not scanned:"; echo "$missing"; exit 1; fi
           echo "All $(wc -l < /tmp/staged.txt) runtime jars scanned:"; cat /tmp/staged.txt
