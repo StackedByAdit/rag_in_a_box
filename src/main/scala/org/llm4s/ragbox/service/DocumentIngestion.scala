@@ -487,15 +487,6 @@ final class DocumentIngestion(
     }
   }
 
-  /** Delete a document from a specific collection. */
-  def deleteFromCollection(collectionPath: String, documentId: String): IO[Long] =
-    for {
-      path <- DocumentIngestion.parsePath(collectionPath)
-      deleted <- pipelines.withCurrent(r => blockingResult(r.deleteFromCollection(path, documentId)))
-      _ <- chunkStore.deleteByDocument(documentId)
-      _ <- documentRegistry.remove(documentId)
-    } yield deleted
-
   /**
    * Permission mode: make sure the default collection exists and move vectors that have no
    * collection into it.

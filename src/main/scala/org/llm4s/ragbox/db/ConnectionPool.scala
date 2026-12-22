@@ -117,36 +117,4 @@ object ConnectionPool {
       }
     }
   }
-
-  /**
-   * Check pool health - returns true if pool can provide connections.
-   */
-  def isHealthy(pool: HikariDataSource): IO[Boolean] = {
-    IO {
-      !pool.isClosed && pool.isRunning
-    }.handleError(_ => false)
-  }
-
-  /**
-   * Get pool statistics for monitoring.
-   */
-  def getStats(pool: HikariDataSource): IO[PoolStats] = IO {
-    val metrics = pool.getHikariPoolMXBean
-    PoolStats(
-      activeConnections = metrics.getActiveConnections,
-      idleConnections = metrics.getIdleConnections,
-      totalConnections = metrics.getTotalConnections,
-      threadsAwaitingConnection = metrics.getThreadsAwaitingConnection
-    )
-  }
-
-  /**
-   * Pool statistics for monitoring.
-   */
-  final case class PoolStats(
-    activeConnections: Int,
-    idleConnections: Int,
-    totalConnections: Int,
-    threadsAwaitingConnection: Int
-  )
 }

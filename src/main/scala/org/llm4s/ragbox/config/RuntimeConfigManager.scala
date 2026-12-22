@@ -26,7 +26,7 @@ import scala.util.control.NoStackTrace
  * Setting a value back to the configuration file's value removes its row: the setting then
  * follows the configuration file again. `config_history` keeps the audit trail.
  *
- * Reads are lock-free (an `AtomicReference`, so hot-path getters stay synchronous). Updates are
+ * Reads are lock-free (an `AtomicReference`, so [[current]] stays synchronous). Updates are
  * serialised across servers by a lock on the table: each one computes its changes against the
  * stored settings, writes the history and stored values in one transaction and only then publishes
  * the settings stored. Two concurrent updates therefore never lose each other's changes, and a
@@ -109,46 +109,6 @@ class RuntimeConfigManager private (
 
   /** Where `field` does not apply in this deployment, if anywhere. */
   def noteFor(field: String): Option[String] = settingNote(field)
-
-  /**
-   * Get current topK setting.
-   */
-  def getTopK: Int = currentConfig.get().topK
-
-  /**
-   * Get current fusion strategy.
-   */
-  def getFusionStrategy: String = currentConfig.get().fusionStrategy
-
-  /**
-   * Get current RRF K setting.
-   */
-  def getRrfK: Int = currentConfig.get().rrfK
-
-  /**
-   * Get current system prompt.
-   */
-  def getSystemPrompt: String = currentConfig.get().systemPrompt
-
-  /**
-   * Get current LLM temperature.
-   */
-  def getLLMTemperature: Double = currentConfig.get().llmTemperature
-
-  /**
-   * Get current chunking strategy.
-   */
-  def getChunkingStrategy: String = currentConfig.get().chunkingStrategy
-
-  /**
-   * Get current chunk size.
-   */
-  def getChunkSize: Int = currentConfig.get().chunkSize
-
-  /**
-   * Get current chunk overlap.
-   */
-  def getChunkOverlap: Int = currentConfig.get().chunkOverlap
 
   /**
    * Update runtime configuration: record and store the changed settings, then publish them. The
