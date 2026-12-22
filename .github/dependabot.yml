@@ -1,0 +1,56 @@
+# Weekly version updates. Minor and patch updates come as one pull request per ecosystem, major
+# updates one by one. Dependabot cannot update a version that several dependencies share through a
+# val, so llm4s (llm4sVersion in build.sbt) is updated by hand.
+version: 2
+updates:
+  - package-ecosystem: sbt
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      sbt-minor-patch:
+        update-types: [minor, patch]
+        # A new Scala minor version is a choice of release line, so it gets its own pull request
+        exclude-patterns: ["org.scala-lang:*"]
+    ignore:
+      # sbt 2 is a migration, not an update
+      - dependency-name: org.scala-sbt:sbt
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: npm
+    directories: [/, /admin-ui]
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    ignore:
+      # The Java and Node major versions change together with the workflows
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: pip
+    directory: /sdk/python
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      pip-minor-patch:
+        update-types: [minor, patch]

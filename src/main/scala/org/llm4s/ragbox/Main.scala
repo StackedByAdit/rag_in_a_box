@@ -3,6 +3,7 @@ package org.llm4s.ragbox
 import cats.effect.{ExitCode, IO, IOApp, Resource}
 import cats.syntax.all._
 import com.comcast.ip4s._
+import fs2.io.net.Network
 import org.http4s.ember.server.EmberServerBuilder
 import org.http4s.server.Server
 import org.typelevel.log4cats.LoggerFactory
@@ -32,6 +33,10 @@ object Main extends IOApp {
 
   implicit val loggerFactory: LoggerFactory[IO] = Slf4jFactory.create[IO]
   private val logger: Logger[IO] = loggerFactory.getLogger
+
+  // Not the default selector-based sockets: there the port stays open, unanswered, during shutdown,
+  // and an idle server can miss connections (typelevel/cats-effect#4628)
+  private implicit val network: Network[IO] = Network.forAsync[IO]
 
   /** Command-line flag: apply the database migrations, then exit. */
   val MigrateOnlyFlag: String = "--migrate-only"
