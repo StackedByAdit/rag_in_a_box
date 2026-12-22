@@ -9,7 +9,7 @@ import org.llm4s.ragbox.service.RAGService
 import org.slf4j.LoggerFactory
 import software.amazon.awssdk.auth.credentials.{AwsBasicCredentials, StaticCredentialsProvider}
 
-import java.sql.{DriverManager, ResultSet}
+import java.sql.{Connection, DriverManager, ResultSet}
 import java.time.Instant
 import java.util.Properties
 import scala.concurrent.duration._
@@ -331,12 +331,16 @@ class IngestionService(
    * Fetches rows from a SQL query and upserts each row as a document with id
    * `<source name>:<id column>`. Unchanged rows are not re-embedded. Rows no longer returned by
    * the query are not removed.
+   *
+   * The query runs in one transaction, open until its last row is ingested. It is committed then,
+   * so a query that also writes (`UPDATE ... RETURNING`) takes effect, and rolled back if the run
+   * fails or is cancelled, so that such a query finds the same rows again on the next run.
    */
   private def runDatabaseIngestion(
     config: DatabaseSourceConfig,
     startTime: Instant
   ): IO[IngestionResult] = {
-    val rows: Resource[IO, ResultSet] =
+    val rows: Resource[IO, (Connection, ResultSet)] =
       for {
         conn <- Resource.fromAutoCloseable(IO.blocking {
           // Load JDBC driver (PostgreSQL is bundled, others need to be on classpath)
@@ -346,12 +350,16 @@ class IngestionService(
           if (config.password.nonEmpty) props.setProperty("password", config.password)
           DriverManager.getConnection(config.url, props)
         })
+        // Does nothing after a commit
+        _ <- Resource.make(IO.blocking(conn.setAutoCommit(false)))(_ => IO.blocking(conn.rollback()).attempt.void)
         stmt <- Resource.fromAutoCloseable(IO.blocking(conn.prepareStatement(config.query)))
+        _ <- Resource.eval(IO.blocking(stmt.setFetchSize(IngestionService.DatabaseFetchSize)))
         rs <- Resource.fromAutoCloseable(IO.blocking(stmt.executeQuery()))
-      } yield rs
+      } yield (conn, rs)
 
-    // Each row is written as it is read, so a large table is never held in memory
-    rows.use { rs =>
+    // Rows are ingested as they are read, a batch at a time. The PostgreSQL driver reads in batches
+    // only with auto-commit off and a fetch size set; otherwise it holds the whole result in memory.
+    rows.use { case (conn, rs) =>
       def loop(state: SyncState): IO[SyncState] =
         IO.blocking {
           if (rs.next()) Some((Option(rs.getString(config.idColumn)), Option(rs.getString(config.contentColumn))))
@@ -369,7 +377,7 @@ class IngestionService(
             }
           case Some(_) => loop(state.fail)
         }
-      loop(SyncState())
+      loop(SyncState()) <* IO.blocking(conn.commit())
     }.map(_.toResult(config.name, "database", startTime, deleted = 0))
   }
 
@@ -540,6 +548,9 @@ class IngestionService(
 }
 
 object IngestionService {
+
+  /** Rows of a database source held in memory at a time. */
+  private val DatabaseFetchSize = 500
 
   def apply(
     ragService: RAGService,

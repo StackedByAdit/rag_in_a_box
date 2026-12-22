@@ -1,16 +1,21 @@
 package org.llm4s.ragbox.integration
 
-import cats.effect.IO
+import cats.effect.{Deferred, IO}
 import cats.effect.unsafe.implicits.global
 import org.llm4s.rag.permissions.UserAuthorization
 import org.llm4s.ragbox.config.DatabaseConfig
-import org.llm4s.ragbox.ingestion.{DirectorySourceConfig, IngestionConfig, IngestionResult, IngestionService}
+import org.llm4s.ragbox.ingestion.{DatabaseSourceConfig, DirectorySourceConfig, IngestionConfig, IngestionResult, IngestionService}
+import org.llm4s.ragbox.model.DocumentUpsertResponse
 import org.llm4s.ragbox.service.RAGService
-import org.llm4s.ragbox.testkit.{FakeEmbeddings, PgVectorFixture}
+import org.llm4s.ragbox.testkit.{FakeEmbeddings, MockRAGService, PgVectorFixture}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.nio.file.{Files, Path}
+import java.util.concurrent.ConcurrentLinkedQueue
+import scala.concurrent.duration._
+import scala.jdk.CollectionConverters._
+import scala.util.Using
 
 /**
  * Multi-source ingestion against a real pgvector database (issue #10): each source syncs only
@@ -186,5 +191,105 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         }
       }.unsafeRunSync()
     }
+  }
+
+  /** A RAGService that records the ids upserted and answers each upsert with `onUpsert`. */
+  private class RecordingRAGService(onUpsert: IO[Unit] = IO.unit) extends MockRAGService() {
+    private val ids = new ConcurrentLinkedQueue[String]()
+    def upserted: Seq[String] = ids.asScala.toSeq
+
+    override def upsertSourceDocument(
+      sourceId: String,
+      documentId: String,
+      content: String,
+      metadata: Map[String, String]
+    ): IO[DocumentUpsertResponse] =
+      IO(ids.add(documentId)) *> onUpsert.as(DocumentUpsertResponse(documentId, 1, "created", "ok"))
+  }
+
+  private val SourceSession = "ragbox-database-source"
+
+  private def databaseIngestion(db: DatabaseConfig, service: RAGService, query: String, idColumn: String = "id") =
+    IngestionService(
+      service,
+      IngestionConfig(
+        enabled = true,
+        sources = Seq(DatabaseSourceConfig(
+          name = "rows",
+          url = s"${db.connectionString}?ApplicationName=$SourceSession",
+          user = db.user,
+          password = db.password.reveal,
+          query = query,
+          idColumn = idColumn
+        ))
+      )
+    )
+
+  private def execute(db: DatabaseConfig, sql: String): Unit =
+    connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement())(_.execute(sql))).void).unsafeRunSync()
+
+  private def count(db: DatabaseConfig, sql: String): Int =
+    connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement()) { stmt =>
+      val rs = stmt.executeQuery(sql)
+      rs.next()
+      rs.getInt(1)
+    })).unsafeRunSync()
+
+  /** The server ends a session shortly after its client disconnects, so this waits for it. */
+  private def assertSourceSessionCloses(db: DatabaseConfig): Unit = {
+    def open = count(db, s"SELECT count(*) FROM pg_stat_activity WHERE application_name = '$SourceSession'")
+    val deadline = 10.seconds.fromNow
+    while (open > 0 && deadline.hasTimeLeft()) Thread.sleep(50)
+    open shouldBe 0
+  }
+
+  "Database ingestion" should "read rows in batches" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val service = new RecordingRAGService()
+    // Computing row 1500 fails. Read all at once, the query fails before any row arrives; read in
+    // batches, the rows of the batches before it are ingested first.
+    val result = databaseIngestion(
+      db,
+      service,
+      "SELECT n AS id, CASE WHEN n = 1 THEN 'text' WHEN n < 1500 THEN '' ELSE (1 / (1500 - n))::text END AS content " +
+        "FROM generate_series(1, 2000) AS n"
+    ).runAll().unsafeRunSync().head
+
+    result.error.getOrElse("") should include("division by zero")
+    service.upserted shouldBe Seq("rows:1")
+    assertSourceSessionCloses(db)
+  }
+
+  it should "read every row across batches, and commit what the query changed" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    execute(db, "CREATE TABLE outbox AS SELECT n AS id, 'text ' || n AS content, false AS exported FROM generate_series(1, 1201) AS n")
+    val service = new RecordingRAGService()
+    val result = databaseIngestion(db, service, "UPDATE outbox SET exported = true RETURNING id, content")
+      .runAll().unsafeRunSync().head
+
+    counts(result) shouldBe (1201, 0, 0, 0, None)
+    service.upserted.toSet should have size 1201
+    count(db, "SELECT count(*) FROM outbox WHERE exported") shouldBe 1201
+    assertSourceSessionCloses(db)
+  }
+
+  it should "roll back what the query changed when the run fails or is cancelled" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    execute(db, "CREATE TABLE outbox AS SELECT 1 AS id, 'text' AS content, false AS exported")
+    val query = "UPDATE outbox SET exported = true RETURNING id, content"
+
+    databaseIngestion(db, new RecordingRAGService(), query, idColumn = "missing")
+      .runAll().unsafeRunSync().head.error shouldBe defined
+    assertSourceSessionCloses(db)
+    count(db, "SELECT count(*) FROM outbox WHERE exported") shouldBe 0
+
+    (for {
+      started <- Deferred[IO, Unit]
+      run <- databaseIngestion(db, new RecordingRAGService(started.complete(()) *> IO.never), query).runAll().start
+      _ <- started.get.timeout(30.seconds)
+      _ <- run.cancel
+    } yield ()).unsafeRunSync()
+    assertSourceSessionCloses(db)
+    count(db, "SELECT count(*) FROM outbox WHERE exported") shouldBe 0
   }
 }
