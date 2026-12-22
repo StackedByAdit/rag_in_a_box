@@ -69,8 +69,8 @@ is planned, the [ROADMAP](ROADMAP.md); for how to extend it, [docs/EXTENDING.md]
    build the same `RagboxApp` over a Testcontainers database, so they exercise the real stack.
    It also starts the periodic check for runtime settings changed on other replicas.
 7. The Ember server starts listening.
-8. Startup ingestion runs if configured, then the background tasks start under a `Supervisor`:
-   the ingestion schedule and OAuth session cleanup.
+8. Background tasks start under a `Supervisor`: startup ingestion if configured, the ingestion
+   schedule and OAuth session cleanup. None of them holds up the others or readiness.
 
 On shutdown the server stops first: it accepts no new connections and waits up to
 `SHUTDOWN_TIMEOUT_SECONDS` for open ones. Then the background tasks are cancelled, the periodic

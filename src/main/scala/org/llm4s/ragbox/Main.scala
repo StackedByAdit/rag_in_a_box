@@ -157,7 +157,8 @@ object Main extends IOApp {
         .build
         .evalTap(_ => logger.info(s"Server started on http://${config.server.host}:${config.server.port}"))
         .evalTap(_ => logEndpoints())
-        .evalTap(_ => runOnStartupIngestion(config, app.ingestionService))
+        // In the background: a long run must not hold up the schedule and session cleanup
+        .evalTap(_ => supervisor.supervise(runOnStartupIngestion(config, app.ingestionService)))
         .evalTap(_ => app.startBackgroundTasks(supervisor))
         .evalTap(_ => logger.info("Server ready. Press Ctrl+C to stop"))
       _ <- Resource.onFinalize(logger.info(s"Shutting down (waiting up to $shutdownTimeout for open connections)..."))
@@ -244,8 +245,8 @@ object Main extends IOApp {
   }
 
   /**
-   * Run ingestion on startup if configured. Never fails startup: a run another replica already
-   * holds is skipped, and a failed run is logged.
+   * Run ingestion on startup if configured. Never fails: a run another replica already holds is
+   * skipped, and a failed run is logged. A scheduled run due meanwhile is skipped.
    */
   private def runOnStartupIngestion(config: AppConfig, ingestionService: IngestionService): IO[Unit] = {
     if (config.ingestion.runOnStartup && config.ingestion.activeSources.isEmpty) {

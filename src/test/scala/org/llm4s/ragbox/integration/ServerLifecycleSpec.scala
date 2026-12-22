@@ -55,7 +55,8 @@ class ServerLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFixture
 
   private def withGate[A](pg: GenericContainer)(test: (DatabaseConfig, Gate) => IO[A]): A = {
     val db = freshDatabase(pg)
-    connect(db).map(new Gate(_)).use(gate => gate.close *> test(db, gate)).unsafeRunSync()
+    // Not a plain timeout: that would wait for a run blocked at the gate to be cancelled
+    connect(db).map(new Gate(_)).use(gate => gate.close *> test(db, gate).timeoutAndForget(60.seconds)).unsafeRunSync()
   }
 
   private def config(db: DatabaseConfig, ingestion: IngestionConfig): AppConfig = {
@@ -87,6 +88,36 @@ class ServerLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFixture
   private def awaitClosed(server: Server): IO[Unit] =
     eventually(call[String](server, Method.GET, "/health/live").attempt)(_.isLeft).void
 
+  "Startup ingestion" should "not hold up the server or the schedule, whose runs are skipped meanwhile" in withContainers { pg =>
+    val (during, later, done) = withGate(pg) { (db, gate) =>
+      Main.server(config(db, gatedIngestion(db).copy(runOnStartup = true, schedule = Some("1s"))))
+        .use { server =>
+          for {
+            _ <- gate.awaitRun
+            during <- eventually(status(server))(_.nextScheduledRun.isDefined)
+            // The slot came and went, and the schedule goes on
+            later <- eventually(status(server))(_.nextScheduledRun != during.nextScheduledRun)
+            _ <- gate.open
+            done <- eventually(status(server))(_.lastRun.isDefined)
+          } yield (during, later, done)
+        }
+    }
+    during.running shouldBe true
+    later.running shouldBe true
+    later.lastRun shouldBe None
+    done.lastResults.map(r => (r.sourceName, r.error)) shouldBe Seq(("gated", None))
+  }
+
+  it should "leave the server running when it fails" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val broken = gatedIngestion(db).copy(runOnStartup = true, sources = gatedIngestion(db).sources.map {
+      case s: DatabaseSourceConfig => s.copy(query = "SELECT broken")
+      case other => other
+    })
+    val done = Main.server(config(db, broken)).use(server => eventually(status(server))(_.lastRun.isDefined)).unsafeRunSync()
+    done.lastResults.flatMap(_.error).mkString should include("broken")
+  }
+
   "Stopping the server" should "answer the request in progress, then close the pool" in withContainers { pg =>
     val (response, pooledAfter) = withGate(pg) { (db, gate) =>
       Main.server(config(db, gatedIngestion(db))).allocated.flatMap { case (server, stop) =>
@@ -109,6 +140,12 @@ class ServerLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFixture
 
   it should "end a scheduled ingestion run before closing the pool" in withContainers { pg =>
     val (during, after) = withGate(pg)((db, gate) => poolWhileStopping(config(db, gatedIngestion(db).copy(schedule = Some("1s"))), gate))
+    during should be > 0
+    after shouldBe 0
+  }
+
+  it should "end the startup ingestion before closing the pool" in withContainers { pg =>
+    val (during, after) = withGate(pg)((db, gate) => poolWhileStopping(config(db, gatedIngestion(db).copy(runOnStartup = true)), gate))
     during should be > 0
     after shouldBe 0
   }

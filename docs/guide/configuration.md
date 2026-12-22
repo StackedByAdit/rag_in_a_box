@@ -543,6 +543,11 @@ Source names must be unique: each source's documents are tracked by its name, so
 fails when two configured sources share one (including a HOCON source named `env-directory`
 while `INGEST_DIR` is set, and two unnamed sources of the same `type`, which are named after it).
 
+Startup ingestion runs in the background: the server answers requests, and `/health/ready` can
+report ready, before it has finished. A scheduled run that comes due meanwhile is skipped, and a
+failed startup run is logged without stopping the server. `GET /api/v1/ingest/status` shows its
+progress and result.
+
 ### Schedules
 
 `schedule` / `INGEST_SCHEDULE` is one of:
