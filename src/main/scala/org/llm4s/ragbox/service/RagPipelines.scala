@@ -9,7 +9,6 @@ import org.llm4s.model.ModelRegistryService
 import org.llm4s.rag.RAG
 import org.llm4s.rag.RAG.RAGConfigOps
 import org.llm4s.rag.permissions.SearchIndex
-import org.llm4s.trace.TracingLLMClient
 import org.llm4s.types.Result
 import org.llm4s.ragbox.config.{AppConfig, RuntimeSettings}
 import org.llm4s.ragbox.model.RuntimeConfig
@@ -63,37 +62,26 @@ final class RagPipelines(
   val metricsTracing = new QueryMetricsTracing
 
   /**
-   * The answer LLM, resolved through the provider registry (see [[Llm4sPipeline.llmClient]]):
-   * the client itself, and the same client traced with [[metricsTracing]]. When it cannot be built
-   * the reason is logged and the service runs without answer generation: search still works,
-   * answers fail with [[LlmUnavailableError]].
+   * The answer LLM, resolved through the provider registry (see [[Llm4sPipeline.llmClient]]). When
+   * it cannot be built the reason is logged and the service runs without answer generation: search
+   * still works, answers fail with [[LlmUnavailableError]]. It is untraced, as an llm4s `RAG` built
+   * `withTracing` traces its own model calls.
    */
-  private lazy val builtLlm: Option[(LLMClient, LLMClient)] = {
-    val built = modelRegistry.flatMap { registry =>
+  private lazy val llmClient: Option[LLMClient] =
+    modelRegistry.flatMap { registry =>
       given ModelRegistryService = registry
       Llm4sPipeline.llmClient(config, providerRegistry)
-    }
-    built match {
-      case Right((client, providerConfig)) =>
+    } match {
+      case Right((client, _)) =>
         RagPipelines.logger.info(s"LLM '${config.llm.model}' resolved through the llm4s provider registry")
-        Some((client, TracingLLMClient(client, metricsTracing, providerConfig)))
+        Some(client)
       case Left(error) =>
         RagPipelines.logger.warn(s"LLM '${config.llm.model}' is not available, answer generation is disabled: ${error.formatted}")
         None
     }
-  }
 
-  /** The answer LLM, traced, for the completions ragbox asks for itself (see `QueryService`). */
-  lazy val llmClient: Option[LLMClient] = builtLlm.map(_._2)
-
-  /**
-   * The answer LLM as the pipelines are given it: untraced, as an llm4s `RAG` built `withTracing`
-   * traces its own model calls (a traced client would report each call twice).
-   */
-  private def pipelineLlm: Option[LLMClient] = builtLlm.map(_._1)
-
-  /** The answer LLM, or [[LlmUnavailableError]]. */
-  def requireLlm: IO[LLMClient] = IO.fromOption(llmClient)(LlmUnavailableError())
+  /** Fails with [[LlmUnavailableError]] when there is no answer LLM. */
+  def requireLlm: IO[Unit] = IO.raiseWhen(llmClient.isEmpty)(LlmUnavailableError())
 
   /** The runtime settings requests read. */
   val settings: RuntimeSettings = runtimeSettings.getOrElse(RuntimeSettings.fixed(config))
@@ -108,7 +96,7 @@ final class RagPipelines(
       scala.util.Try(
         for {
           registry <- modelRegistry
-          ragConfig <- Llm4sPipeline.ragConfig(effective, searchIndex, pipelineLlm, metricsTracing)
+          ragConfig <- Llm4sPipeline.ragConfig(effective, searchIndex, llmClient, metricsTracing)
           rag <- {
             given ModelRegistryService = registry
             ragConfig.build(

@@ -258,5 +258,6 @@ private[ingestion] final case class MappedLoader(
   transform: LoadResult => LoadResult
 ) extends DocumentLoader {
   def load(): Iterator[LoadResult] = underlying.load().map(transform)
+  override def close(): Unit = underlying.close()
   def description: String = underlying.description
 }

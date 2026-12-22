@@ -12,12 +12,11 @@ import scala.concurrent.duration.FiniteDuration
  * An llm4s [[Tracing]] backend that attributes trace events to the request that caused them, so
  * ragbox can record per-query token, cost and latency figures.
  *
- * It is handed to llm4s twice: to the RAG pipeline with `RAGConfig.withTracing` - which traces
- * every embedding call as a `TraceEvent.EmbeddingUsageRecorded` (with its duration) and a
- * `CostRecorded`, and every model call the pipeline makes (answer, query rewriting, LLM
- * reranking) as a `CompletionReceived` with its duration and token usage - and around the answer
- * LLM as `TracingLLMClient`, for the completions ragbox asks for itself (answers with a
- * similarity threshold). The pipeline is given the untraced client, so no call is traced twice.
+ * It is handed to the RAG pipeline with `RAGConfig.withTracing`, which traces every embedding call
+ * as a `TraceEvent.EmbeddingUsageRecorded` (with its duration) and a `CostRecorded`, and every
+ * model call the pipeline makes (answer, query rewriting, LLM reranking) as a `CompletionReceived`
+ * with its duration and token usage. The pipeline is given the untraced client, so no call is
+ * traced twice.
  *
  * llm4s RAG calls are synchronous and run on the calling thread, so the events of one call are
  * collected through a thread-local: [[collect]] opens a collection on the current (blocking)
@@ -26,8 +25,7 @@ import scala.concurrent.duration.FiniteDuration
  *
  * llm4s reports each answer's metrics itself (`RAGAnswerResult.metrics`). ragbox reads the trace
  * instead because its totals cover more: the rewrite and LLM-rerank calls, which llm4s traces but
- * leaves out of an answer's metrics, and the completions ragbox makes directly. The stage
- * durations are llm4s's own, from the `RAGOperationCompleted` event of the call.
+ * leaves out of an answer's metrics. The stage durations are llm4s's own, from the `RAGOperationCompleted` event of the call.
  */
 final class QueryMetricsTracing extends Tracing {
   import QueryMetricsTracing._

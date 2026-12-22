@@ -6,7 +6,7 @@ import cats.effect.{Deferred, IO}
 import cats.effect.unsafe.implicits.global
 import org.http4s._
 import org.http4s.implicits._
-import org.llm4s.rag.loader.SourceBackedLoader
+import org.llm4s.rag.loader.{DocumentLoader, LoadResult, SourceBackedLoader}
 import org.llm4s.rag.loader.s3.S3DocumentSource
 import org.llm4s.ragbox.model.DocumentUpsertResponse
 import org.llm4s.ragbox.routes.IngestionRoutes
@@ -189,5 +189,24 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
         source.credentials shouldBe None
       case other => fail(s"Unexpected loader: $other")
     }
+  }
+
+  "A source sync" should "keep a document its loader reports unchanged, and close the loader" in {
+    @volatile var deleted = Seq.empty[String]
+    @volatile var closed = false
+    val service = new MockRAGService() {
+      override def listSourceDocumentIds(sourceId: String): IO[Seq[String]] = IO.pure(Seq("kept", "gone"))
+      override def deleteDocument(documentId: String): IO[Unit] = IO { deleted = deleted :+ documentId }
+    }
+    val loader = new DocumentLoader {
+      def load(): Iterator[LoadResult] = Iterator(LoadResult.Unchanged("s3://bucket/kept", "kept"))
+      def description: String = "unchanged"
+      override def close(): Unit = closed = true
+    }
+    val result = IngestionService(service, IngestionConfig())
+      .syncSource("src", "src", "s3", loader, removeUnlisted = true, java.time.Instant.now()).unsafeRunSync()
+    (result.documentsUnchanged, result.documentsDeleted) shouldBe (1, 1)
+    deleted shouldBe Seq("gone")
+    closed shouldBe true
   }
 }

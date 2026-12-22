@@ -83,6 +83,8 @@ class QueryResult:
     total_tokens: Optional[int] = None
     query_id: Optional[str] = None
     """The query-log id: pass it to :meth:`RagBoxClient.feedback` to rate the answer."""
+    citations: List[int] = field(default_factory=list)
+    """The contexts the answer cites as ``[n]``, numbered from 1 (``1`` is ``contexts[0]``)."""
 
 
 @dataclass
@@ -280,8 +282,8 @@ class RagBoxClient:
         """
         Upload a file (``POST /api/v1/documents/upload``, multipart/form-data).
 
-        The server extracts the text (PDF, DOCX, HTML, Markdown, plain text, ... - anything
-        Apache Tika reads) and ingests it like upload().
+        The server extracts the text (PDF, DOCX, HTML, Markdown, JSON, XML, CSV, plain text)
+        and ingests it like upload().
 
         Args:
             file: A path, the file's bytes, or a binary file object
@@ -488,8 +490,9 @@ class RagBoxClient:
             top_k: Number of context chunks to retrieve
             collection: Optional collection or pattern (e.g. ``docs/*``) to search
             include_metadata: If False, contexts come back without their metadata
-            similarity_threshold: Minimum vector similarity (0 to 1) of a chunk to be used
-                for the answer and returned
+            similarity_threshold: Minimum vector (cosine) similarity (0 to 1) of a chunk to be
+                used for the answer and returned; chunks found by keyword search only are
+                dropped. Does not apply when the fusion strategy is ``keyword_only``
             temperature: Temperature the answer is generated at (0 to 2); the server's
                 runtime ``llmTemperature`` when not given
 
@@ -523,6 +526,7 @@ class RagBoxClient:
             completion_tokens=usage.get("completionTokens") if usage else None,
             total_tokens=usage.get("totalTokens") if usage else None,
             query_id=result.get("queryId"),
+            citations=result.get("citations", []),
         )
 
     def feedback(

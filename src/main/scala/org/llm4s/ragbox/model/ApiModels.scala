@@ -228,7 +228,8 @@ final case class SyncStatusResponse(
  * @param llmTemperature      the temperature the answer is generated at, 0 to 2 (default: the
  *                            runtime `llmTemperature`)
  * @param similarityThreshold minimum vector similarity (0 to 1) of a chunk to be used for the
- *                            answer and returned; keyword-only matches are kept
+ *                            answer and returned; keyword-only matches are dropped, and
+ *                            it does not apply to `keyword_only` fusion
  */
 final case class QueryOverrides(
   topK: Option[Int] = None,
@@ -259,13 +260,17 @@ final case class QueryRequest(
 
 /**
  * Response from query with answer.
+ *
+ * @param contexts  the chunks the answer was generated from, in the order the LLM was given them
+ * @param citations the contexts the answer cites as `[n]`, numbered from 1, each once
  */
 final case class QueryResponse(
   answer: String,
   contexts: Seq[ContextItem],
   usage: Option[UsageInfo] = None,
   metrics: Option[QueryMetrics] = None,
-  queryId: Option[String] = None
+  queryId: Option[String] = None,
+  citations: Seq[Int] = Seq.empty
 ) derives Codec.AsObject
 
 /**
@@ -565,7 +570,8 @@ object ErrorResponse {
  *
  * @param fusionStrategy the fusion strategy (none in those earlier permission-mode entries)
  * @param llmTemperature the temperature the answer was generated at
- * @param similarityThreshold the minimum chunk similarity the query applied (none: no threshold)
+ * @param similarityThreshold the minimum chunk similarity the query applied (none: no threshold, or
+ *                            `keyword_only` fusion, which has no similarities)
  * @param rrfK the RRF constant, with `rrf` fusion (none otherwise, and in entries logged before it was recorded)
  * @param reranking the reranking strategy (`none`, `cohere` or `llm`); none in entries logged
  *                  before it was recorded
@@ -740,9 +746,12 @@ final case class QueryChunkEvent(
 
 /**
  * Event containing the complete answer, after its `chunk` events.
+ *
+ * @param citations the contexts the answer cites, as in [[QueryResponse]]
  */
 final case class QueryAnswerEvent(
   answer: String,
+  citations: Seq[Int],
   timestamp: Instant = Instant.now()
 ) extends QueryStreamEvent derives Codec.AsObject {
   val eventType: String = "answer"

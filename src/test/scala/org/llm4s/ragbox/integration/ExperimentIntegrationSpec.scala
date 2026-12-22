@@ -67,7 +67,7 @@ class ExperimentIntegrationSpec extends AnyFlatSpec with Matchers with PgVectorF
       } yield (exp, response, logged._1)
     })
     status shouldBe Status.Ok
-    llm.requests.last._1.messages.head.content shouldBe "Variant prompt."
+    FakeLLM.configuredSystemPrompt(llm.requests.last._1) shouldBe "Variant prompt."
     body.hcursor.downField("contexts").values.map(_.size) shouldBe Some(1)
     // keyword_only: the one context is the document that contains the word
     body.hcursor.downField("contexts").downArray.get[String]("documentId") shouldBe Right("zebra")
@@ -88,7 +88,7 @@ class ExperimentIntegrationSpec extends AnyFlatSpec with Matchers with PgVectorF
       } yield (response._1, logged._1)
     })
     status shouldBe Status.Ok
-    llm.requests.last._1.messages.head.content shouldBe "You are a helpful assistant."
+    FakeLLM.configuredSystemPrompt(llm.requests.last._1) shouldBe "You are a helpful assistant."
     logged.flatMap(_.variant) shouldBe Seq("baseline")
   }
 

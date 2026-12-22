@@ -36,8 +36,9 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
       acc *> service.ingestDocument(s"The $animal is an animal that lives in the wild.", animal, Map.empty).void
     }
 
+  /** The configured prompt; llm4s appends its rule that text in `<context>` tags is data. */
   private def systemPromptOfLastAnswer(llm: FakeLLM): String =
-    llm.requests.last._1.messages.head.content
+    FakeLLM.configuredSystemPrompt(llm.requests.last._1)
 
   "A runtime topK change" should "apply to the next query, without a restart" in withContainers { pg =>
     val db = freshDatabase(pg)
@@ -109,7 +110,7 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     })
     val (conversation, options) = llm.requests.last
     options.temperature shouldBe Some(0.2)
-    conversation.messages.head.content shouldBe "Chat prompt."
+    FakeLLM.configuredSystemPrompt(conversation) shouldBe "Chat prompt."
   }
 
   "Runtime settings" should "survive a restart, and follow the configuration file again once set back to it" in withContainers { pg =>
