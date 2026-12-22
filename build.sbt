@@ -54,22 +54,22 @@ lazy val root = (project in file("."))
       "org.llm4s" %% "llm4s-ollama" % llm4sVersion,
 
       // HTTP server
-      "org.http4s" %% "http4s-ember-server" % "0.23.30",
-      "org.http4s" %% "http4s-ember-client" % "0.23.30",
-      "org.http4s" %% "http4s-circe" % "0.23.30",
-      "org.http4s" %% "http4s-dsl" % "0.23.30",
+      "org.http4s" %% "http4s-ember-server" % "0.23.39",
+      "org.http4s" %% "http4s-ember-client" % "0.23.39",
+      "org.http4s" %% "http4s-circe" % "0.23.39",
+      "org.http4s" %% "http4s-dsl" % "0.23.39",
 
       // JSON
-      "io.circe" %% "circe-core" % "0.14.10",
-      "io.circe" %% "circe-generic" % "0.14.10",
-      "io.circe" %% "circe-parser" % "0.14.10",
+      "io.circe" %% "circe-core" % "0.14.17",
+      "io.circe" %% "circe-generic" % "0.14.17",
+      "io.circe" %% "circe-parser" % "0.14.17",
 
       // Configuration
-      "com.typesafe" % "config" % "1.4.3",
+      "com.typesafe" % "config" % "1.4.10",
 
       // Logging
-      "ch.qos.logback" % "logback-classic" % "1.5.38",
-      "org.typelevel" %% "log4cats-slf4j" % "2.7.0",
+      "ch.qos.logback" % "logback-classic" % "1.6.10",
+      "org.typelevel" %% "log4cats-slf4j" % "2.8.0",
       // JSON structured logging (LOG_FORMAT=json)
       "net.logstash.logback" % "logstash-logback-encoder" % "9.0",
 
@@ -77,15 +77,15 @@ lazy val root = (project in file("."))
       "com.zaxxer" % "HikariCP" % "5.1.0",
 
       // Schema migrations (src/main/resources/db/migration), applied at startup
-      "org.flywaydb" % "flyway-core" % "13.12.2",
-      "org.flywaydb" % "flyway-database-postgresql" % "13.12.2",
+      "org.flywaydb" % "flyway-core" % "13.15.0",
+      "org.flywaydb" % "flyway-database-postgresql" % "13.15.0",
 
       // Cron expressions for the ingestion schedule (UNIX cron semantics, Sunday = 0)
       "com.cronutils" % "cron-utils" % "9.2.1",
 
       // OAuth2/OIDC - JWT validation and JWKS
-      "com.auth0" % "java-jwt" % "4.4.0",
-      "com.auth0" % "jwks-rsa" % "0.22.1",
+      "com.auth0" % "java-jwt" % "4.6.2",
+      "com.auth0" % "jwks-rsa" % "0.24.3",
 
       // Testing
       "org.scalatest" %% "scalatest" % "3.2.18" % Test,
