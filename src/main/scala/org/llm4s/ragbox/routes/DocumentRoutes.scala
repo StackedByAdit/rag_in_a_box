@@ -5,18 +5,16 @@ import cats.syntax.all._
 import io.circe.Decoder
 import io.circe.syntax._
 import org.http4s._
-import org.llm4s.ragbox.auth.{AuthMethod, PermissionContext, Principal, TokenScope}
+import org.llm4s.ragbox.auth.{Principal, TokenScope}
 import org.http4s.circe._
 import org.http4s.circe.CirceEntityCodec._
 import org.http4s.dsl.io._
 import org.http4s.dsl.impl.{OptionalQueryParamDecoderMatcher, OptionalValidatingQueryParamDecoderMatcher}
 import org.http4s.multipart.Multipart
-import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.DocumentEntry
 import org.llm4s.ragbox.routes.Params.{opt, withValid, Page, PageSize, Paging, Since}
 import org.llm4s.ragbox.service.RAGService
-import org.llm4s.ragbox.service.RagPipelines.blockingResult
 import org.llm4s.ragbox.validation.InputValidation
 
 import java.util.UUID
@@ -250,46 +248,14 @@ object DocumentRoutes {
     ragService.createDocument(documentId, content, metadata, collection, readableByIds).flatMap(r => Created(r.asJson))
   }
 
-  /** Collection of a registered document (documents without one live in the default collection). */
-  private def collectionOf(entry: DocumentEntry): String =
-    entry.collection.getOrElse(RAGService.DefaultCollection)
-
   /** Entries a (possibly collection-restricted) access token may see. */
   private def visibleTo(principal: Principal, entries: Seq[DocumentEntry]): Seq[DocumentEntry] =
-    if (principal.isCollectionRestricted) entries.filter(e => principal.canAccessCollection(collectionOf(e)))
+    if (principal.isCollectionRestricted) entries.filter(e => principal.canAccessCollection(Access.collectionOf(e)))
     else entries
 
   /**
-   * What a caller may see and change: the collections `collection` admits and, in them, the
-   * documents whose `readableBy` admits `auth`.
-   */
-  private final case class Access(collection: String => Boolean, auth: UserAuthorization) {
-    def document(entry: DocumentEntry): Boolean = collection(collectionOf(entry)) && entry.readableTo(auth)
-  }
-
-  /**
-   * Which collections and documents `principal` may see and change:
-   *  - administrators: all
-   *  - access tokens: every document in their collection restriction
-   *  - other users: what a search as them can find (permission mode; without permissions
-   *    everything is open)
-   */
-  private def accessFilter(ragService: RAGService, principal: Principal): IO[Access] =
-    if (principal.isAdmin) IO.pure(Access(_ => true, UserAuthorization.Admin))
-    else if (principal.method == AuthMethod.AccessToken) IO.pure(Access(principal.canAccessCollection, UserAuthorization.Admin))
-    else
-      (ragService.collections, ragService.principals) match {
-        case (Some(collections), Some(principals)) =>
-          for {
-            auth <- PermissionContext.authorization(principal, principals)
-            accessible <- blockingResult(collections.findAccessible(auth, CollectionPattern.All))
-          } yield Access(accessible.map(_.path.value).toSet.contains, auth)
-        case _ => IO.pure(Access(_ => true, UserAuthorization.Admin))
-      }
-
-  /**
    * Run `operation` only if `principal` may use `collection` (the one it writes to, if any) and every
-   * one of the documents `ids` that exists (see [[accessFilter]]). The 403 does not say whether a
+   * one of the documents `ids` that exists (see [[Access.of]]). The 403 does not say whether a
    * document's collection or its readers excluded the caller.
    */
   private def requireWriteAccess(
@@ -300,7 +266,7 @@ object DocumentRoutes {
   )(operation: => IO[Response[IO]]): IO[Response[IO]] =
     if (principal.isAdmin) operation
     else
-      accessFilter(ragService, principal).flatMap { access =>
+      Access.of(ragService, principal).flatMap { access =>
         collection.filterNot(access.collection) match {
           case Some(c) => Authz.forbidden(s"Not allowed to use collection '$c'")
           case None =>
@@ -337,7 +303,7 @@ object DocumentRoutes {
     // their access lists are GET /api/v1/collections/accessible (CollectionPermissionRoutes).
     case GET -> Root / "api" / "v1" / "collections" as principal =>
       Authz.requireScope(principal, TokenScope.DocumentsRead) {
-        (ragService.listCollections, accessFilter(ragService, principal)).flatMapN { (collections, access) =>
+        (ragService.listCollections, Access.of(ragService, principal)).flatMapN { (collections, access) =>
           Ok(Map("collections" -> collections.filter(access.collection)).asJson)
         }
       }
@@ -422,7 +388,7 @@ object DocumentRoutes {
         :? Page(pageOpt) +& PageSize(pageSizeOpt) +& CollectionParam(collectionOpt) +& SearchParam(searchOpt) as principal =>
       Authz.requireScope(principal, TokenScope.DocumentsRead) {
         withValid((opt(pageOpt), opt(pageSizeOpt)).tupled) { case (page, pageSize) =>
-          (ragService.listDocumentEntries, accessFilter(ragService, principal)).flatMapN { (docs, access) =>
+          (ragService.listDocumentEntries, Access.of(ragService, principal)).flatMapN { (docs, access) =>
             Ok(buildListResponse(docs.filter(access.document), page, pageSize, collectionOpt, searchOpt).asJson)
           }
         }
@@ -457,7 +423,7 @@ object DocumentRoutes {
     // Returns registry metadata; chunk content is served by /api/v1/visibility/chunks/:id
     case GET -> Root / "api" / "v1" / "documents" / id as principal =>
       Authz.requireScope(principal, TokenScope.DocumentsRead) {
-        (ragService.getDocumentEntries(Seq(id)), accessFilter(ragService, principal)).flatMapN { (entries, access) =>
+        (ragService.getDocumentEntries(Seq(id)), Access.of(ragService, principal)).flatMapN { (entries, access) =>
           entries.find(access.document) match {
             case Some(entry) => Ok(toDocumentInfo(entry).asJson)
             case None => NotFound(ErrorResponse.notFound(s"Document $id not found").asJson)
@@ -473,10 +439,12 @@ object DocumentRoutes {
         }
       }
 
-    // GET /api/v1/sync/status - Get sync status
+    // GET /api/v1/sync/status - Get sync status (a restricted token's counts cover its collections)
     case GET -> Root / "api" / "v1" / "sync" / "status" as principal =>
       Authz.requireIngester(principal, TokenScope.SyncRead) {
-        ragService.getSyncStatus.flatMap(s => Ok(s.asJson))
+        Access.of(ragService, principal).flatMap { access =>
+          if (access == Access.All) ragService.getSyncStatus else ragService.getSyncStatusFor(access.collection, access.auth)
+        }.flatMap(s => Ok(s.asJson))
       }
 
     // POST /api/v1/sync - Mark sync complete and optionally prune
@@ -496,7 +464,7 @@ object DocumentRoutes {
             // In scope: the source's documents (or all), and for a collection-restricted token
             // only those in its collections
             val inScope: DocumentEntry => Boolean =
-              e => scope.covers(e) && principal.canAccessCollection(collectionOf(e))
+              e => scope.covers(e) && principal.canAccessCollection(Access.collectionOf(e))
             def response(message: String, count: Int, ids: Option[Seq[String]]) = SyncPruneResponse(
               message = message, prunedCount = count, prunedIds = ids, dryRun = isDryRun,
               scope = Some(scope.name), source = scope.sourceName
@@ -605,10 +573,12 @@ object DocumentRoutes {
         }
       } yield response
 
-    // GET /api/v1/stats - Get statistics
+    // GET /api/v1/stats - Statistics, of the documents the caller may read
     case GET -> Root / "api" / "v1" / "stats" as principal =>
       Authz.requireScope(principal, TokenScope.DocumentsRead) {
-        ragService.getStats.flatMap(s => Ok(s.asJson))
+        Access.of(ragService, principal).flatMap { access =>
+          if (access == Access.All) ragService.getStats else ragService.getStatsFor(access.collection, access.auth)
+        }.flatMap(s => Ok(s.asJson))
       }
   }
 }

@@ -3,6 +3,7 @@ package org.llm4s.ragbox.registry
 import cats.effect.IO
 import cats.syntax.all._
 import org.llm4s.rag.permissions.UserAuthorization
+import org.llm4s.ragbox.model.CollectionStats
 
 import java.time.Instant
 
@@ -182,6 +183,17 @@ trait DocumentRegistry {
     listCollections().flatMap { collections =>
       collections.toList.traverse(c => countByCollection(c).map(c -> _)).map(_.toMap)
     }
+
+  /**
+   * For every collection with documents ("default" for documents with none), how many of them
+   * `auth` may read ([[DocumentEntry.readableTo]]) and those documents' chunks. Zeros when it may
+   * read none. The default reads [[listEntries]]; database registries override it with a query.
+   */
+  def readableCounts(auth: UserAuthorization): IO[Seq[CollectionStats]] =
+    listEntries().map(_.groupBy(_.collection.getOrElse("default")).toSeq.map { case (name, entries) =>
+      val readable = entries.filter(_.readableTo(auth))
+      CollectionStats(name, readable.size, readable.map(_.chunkCount).sum)
+    })
 
   /**
    * Clear all document entries.

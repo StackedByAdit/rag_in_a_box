@@ -9,7 +9,7 @@ import org.http4s.circe._
 import org.http4s.implicits._
 import org.llm4s.rag.permissions.{CollectionConfig, CollectionPath}
 import org.llm4s.ragbox.model._
-import org.llm4s.ragbox.routes.CollectionConfigRoutes
+import org.llm4s.ragbox.routes.{Access, CollectionConfigRoutes}
 import org.llm4s.ragbox.service.RAGService
 import org.llm4s.ragbox.testkit.{FakeLLM, PgVectorFixture}
 import org.llm4s.ragbox.testkit.TestAuth.asAdmin
@@ -209,7 +209,7 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     val db = freshDatabase(pg)
     val markdown = "# Zebras\n\nZebras have stripes.\n\n## Habitat\n\nZebras live in Africa.\n"
     val (status, stored, effective, headings) = run(liveService(db, permissions = false).use { live =>
-      val routes = CollectionConfigRoutes.routes(live.collectionConfigs, live.service.getDocumentRegistry, live.runtime).asAdmin.orNotFound
+      val routes = CollectionConfigRoutes.routes(live.collectionConfigs, live.service.getDocumentRegistry, live.runtime, Access.of(live.service, _)).asAdmin.orNotFound
       val body = CollectionConfigUpdateRequest(strategy = Some("simple"), fileTypeStrategies = Some(Map(".MD" -> "markdown")))
       for {
         response <- routes.run(Request[IO](Method.PUT, uri"/api/v1/collections/docs/config").withEntity(body.asJson))
@@ -228,7 +228,7 @@ class RuntimeConfigIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
   "Saving a collection config" should "validate it against the effective values" in withContainers { pg =>
     val db = freshDatabase(pg)
     val responses = run(liveService(db, permissions = false).use { live =>
-      val routes = CollectionConfigRoutes.routes(live.collectionConfigs, live.service.getDocumentRegistry, live.runtime).asAdmin.orNotFound
+      val routes = CollectionConfigRoutes.routes(live.collectionConfigs, live.service.getDocumentRegistry, live.runtime, Access.of(live.service, _)).asAdmin.orNotFound
       def put(body: CollectionConfigUpdateRequest): IO[(Status, String)] =
         routes.run(Request[IO](Method.PUT, uri"/api/v1/collections/c/config").withEntity(body.asJson))
           .flatMap(r => r.as[Json].map(j => r.status -> j.hcursor.get[String]("details").getOrElse("")))

@@ -32,7 +32,7 @@ class CollectionConfigRoutesSpec extends AnyFlatSpec with Matchers with PgVector
         runtime <- Resource.make(RuntimeConfigManager(testConfig(db), ds))(_.close())
         configs <- Resource.eval(PgCollectionConfigRegistry(ds))
         documents <- Resource.eval(PgDocumentRegistry(ds))
-      } yield Fixture(CollectionConfigRoutes.routes(configs, documents, runtime).asPrincipal(principal).orNotFound, configs, documents))
+      } yield Fixture(CollectionConfigRoutes.routes(configs, documents, runtime, _ => IO.pure(Access.All)).asPrincipal(principal).orNotFound, configs, documents))
         .use(f).timeout(60.seconds).unsafeRunSync()
     }
 

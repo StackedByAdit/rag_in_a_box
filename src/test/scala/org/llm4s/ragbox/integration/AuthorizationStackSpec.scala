@@ -48,12 +48,12 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
     def status(req: Request[IO]): IO[Status] = app.run(req).map(_.status)
   }
 
-  private def withFixture[A](trusted: Boolean = false)(test: Fixture => IO[A]): A =
+  private def withFixture[A](trusted: Boolean = false, permissions: Boolean = true)(test: Fixture => IO[A]): A =
     withContainers { pg =>
       val db = freshDatabase(pg)
       (for {
         ds <- pool(db)
-        rag <- permissionService(db)
+        rag <- if (permissions) permissionService(db) else plainService(db)
         app <- RagboxApp.resource(testConfig(db).copy(security = security(trusted)), ds, rag)
       } yield app).use { ragbox =>
         for {
@@ -350,6 +350,97 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
       tokenDeletes shouldBe Status.NoContent
       tokenElsewhere shouldBe Status.Forbidden
       left shouldBe (Set("under-closed"), 1)
+    }
+  }
+
+  // ------------------------------------------------------------ statistics and collection configs
+
+  /** What `GET /stats` answers: documents, chunks, vectors, and each collection's documents and chunks. */
+  private type Counts = (Int, Int, Int, Map[String, (Int, Int)])
+
+  private def stats(f: Fixture, r: Request[IO] => Request[IO]): IO[Counts] =
+    f.run(r(get("/api/v1/stats"))).map { case (status, body) =>
+      status shouldBe Status.Ok
+      val c = body.hcursor
+      def int(key: String) = c.get[Int](key).toOption.get
+      val collections = c.downField("collections").values.toList.flatten.map(_.hcursor)
+        .map(x => x.get[String]("name").toOption.get -> (x.get[Int]("documentCount").toOption.get, x.get[Int]("chunkCount").toOption.get))
+      (int("documentCount"), int("chunkCount"), int("vectorCount"), collections.toMap)
+    }
+
+  "Statistics" should "count only the documents the caller may read, in the collections they may use" in withFixture() { f =>
+    val everything: Counts = (4, 4, 4, Map("shared" -> (3, 3), "closed/child" -> (1, 1)))
+    def restricted(scope: String, collection: String) =
+      tokenFor(f, "scopes" -> List(scope).asJson, "collections" -> List(collection).asJson)
+    def syncStatus(token: String) = f.run(as(token)(get("/api/v1/sync/status"))).map { case (_, body) =>
+      (body.hcursor.get[Int]("documentCount").toOption.get, body.hcursor.get[Int]("chunkCount").toOption.get)
+    }
+    for {
+      _ <- seedReaders(f)
+      bob <- stats(f, as(f.bob))
+      alice <- stats(f, as(f.alice))
+      admin <- stats(f, asAdmin)
+      token <- tokenFor(f, "scopes" -> List("documents:read").asJson).flatMap(t => stats(f, as(t)))
+      closedToken <- restricted("documents:read", "closed").flatMap(t => stats(f, as(t)))
+      otherToken <- restricted("documents:read", "other").flatMap(t => stats(f, as(t)))
+      closedSync <- restricted("sync:read", "closed").flatMap(syncStatus)
+      anySync <- tokenFor(f, "scopes" -> List("sync:read").asJson).flatMap(syncStatus)
+    } yield {
+      bob shouldBe (1, 1, 1, Map("shared" -> (1, 1)))
+      alice shouldBe (2, 2, 2, Map("shared" -> (2, 2)))
+      admin shouldBe everything
+      token shouldBe everything
+      closedToken shouldBe (1, 1, 1, Map("closed/child" -> (1, 1)))
+      otherToken shouldBe (0, 0, 0, Map.empty)
+      closedSync shouldBe (1, 1)
+      anySync shouldBe (4, 4)
+    }
+  }
+
+  it should "be complete for users without permissions, and limited for a restricted token" in withFixture(permissions = false) { f =>
+    for {
+      _ <- List("a", "b").traverse_(c => f.status(asAdmin(put(s"/api/v1/documents/doc-$c", solar(c)))).map(_ shouldBe Status.Created))
+      bob <- stats(f, as(f.bob))
+      token <- tokenFor(f, "scopes" -> List("documents:read").asJson, "collections" -> List("a").asJson)
+      limited <- stats(f, as(token))
+      bobConfig <- f.status(as(f.bob)(get("/api/v1/collections/unknown/config")))
+    } yield {
+      bob shouldBe (2, 2, 2, Map("a" -> (1, 1), "b" -> (1, 1)))
+      limited shouldBe (1, 1, 1, Map("a" -> (1, 1)))
+      bobConfig shouldBe Status.Ok
+    }
+  }
+
+  "Collection configs" should "not tell a user that a collection they may not query exists" in withFixture() { f =>
+    def configs(r: Request[IO] => Request[IO]) = f.run(r(get("/api/v1/collections/configs"))).map(
+      _._2.hcursor.downField("collections").values.toList.flatten.map(_.hcursor)
+        .map(c => c.get[String]("collection").toOption.get -> c.get[Int]("documentCount").toOption.get).toMap)
+    def config(name: String) = get(s"/api/v1/collections/$name/config")
+    def preview(name: String) = post(s"/api/v1/collections/$name/config/preview", Json.obj("filename" -> "a.md".asJson))
+    // configured only: chunking settings, but neither documents nor a collection
+    val hidden = List("closed", "closed/child", "configured-only")
+    for {
+      _ <- seedReaders(f)
+      _ <- ("shared" :: hidden).traverse_(c =>
+        f.status(asAdmin(put(s"/api/v1/collections/$c/config", Json.obj("strategy" -> "markdown".asJson)))).map(_ shouldBe Status.Ok))
+      bobConfigs <- configs(as(f.bob))
+      adminConfigs <- configs(asAdmin)
+      bobShared <- f.run(as(f.bob)(config("shared")))
+      bobSharedPreview <- f.status(as(f.bob)(preview("shared")))
+      unknown <- List(config("unknown"), preview("unknown")).traverse(r => f.run(as(f.bob)(r)))
+      bobHidden <- hidden.traverse(c => List(config(c), preview(c)).traverse(r => f.run(as(f.bob)(r))).map(c -> _))
+      adminHidden <- ("unknown" :: hidden).flatTraverse(c => List(config(c), preview(c)).traverse(r => f.status(asAdmin(r))))
+    } yield {
+      bobConfigs shouldBe Map("shared" -> 1)
+      adminConfigs shouldBe Map("shared" -> 3, "closed/child" -> 1)
+      bobShared._1 shouldBe Status.Ok
+      bobShared._2.hcursor.get[Int]("documentCount") shouldBe Right(1)
+      bobSharedPreview shouldBe Status.Ok
+      unknown.map(_._1).toSet shouldBe Set(Status.NotFound)
+      bobHidden.foreach { case (name, responses) =>
+        responses.map { case (s, body) => s -> body.noSpaces.replace(name, "unknown") } shouldBe unknown.map { case (s, body) => s -> body.noSpaces }
+      }
+      adminHidden.toSet shouldBe Set(Status.Ok)
     }
   }
 

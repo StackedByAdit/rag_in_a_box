@@ -21,19 +21,21 @@ import org.llm4s.ragbox.registry.{CollectionConfigRegistry, DocumentRegistry}
 object CollectionConfigRoutes {
 
   // Changing collection configuration is admin-only. The preview (POST .../config/preview)
-  // changes nothing and is open to any authenticated user, like GET .../config.
+  // changes nothing and is open to any authenticated user, like GET .../config. Reads only cover
+  // the collections `access` gives the caller, and count only the documents they may read.
   def routes(
     collectionConfigRegistry: CollectionConfigRegistry,
     documentRegistry: DocumentRegistry,
-    runtimeConfigManager: RuntimeConfigManager
+    runtimeConfigManager: RuntimeConfigManager,
+    access: Principal => IO[Access]
   ): AuthedRoutes[Principal, IO] = Authz.adminOnlyWhen(req => Authz.mutating(req) && CollectionRoute.isConfig(req.pathInfo))(AuthedRoutes.of[Principal, IO] {
 
     // GET /api/v1/collections/{name}/config - Get collection chunking config. Nested collection
     // names may be written with raw or encoded slashes (see CollectionRoute).
     case GET -> "api" /: "v1" /: "collections" /: CollectionRoute.Config(collection) as principal =>
-      for {
+      access(principal).flatMap { allowed => ifVisible(allowed, collection)(for {
         maybeConfig <- collectionConfigRegistry.get(collection)
-        docCount <- documentRegistry.countByCollection(collection)
+        docCount <- documentRegistry.readableCounts(allowed.auth).map(_.find(_.name == collection).fold(0)(_.documentCount))
         runtimeConfig <- runtimeConfigManager.get
 
         effectiveConfig <- collectionConfigRegistry.getEffective(
@@ -52,7 +54,7 @@ object CollectionConfigRoutes {
           effectiveConfig = effectiveConfig,
           documentCount = docCount
         ).asJson)
-      } yield response
+      } yield response) }
 
     // PUT /api/v1/collections/{name}/config - Set collection chunking config
     case (req @ PUT -> "api" /: "v1" /: "collections" /: CollectionRoute.Config(collection)) as principal =>
@@ -106,12 +108,13 @@ object CollectionConfigRoutes {
         }
       } yield response
 
-    // GET /api/v1/collections/configs - List all collection configs
+    // GET /api/v1/collections/configs - List the configs of the collections with documents
     case GET -> Root / "api" / "v1" / "collections" / "configs" as principal =>
       for {
+        allowed <- access(principal)
         allConfigs <- collectionConfigRegistry.getAll()
-        allCollections <- documentRegistry.listCollections()
-        docCounts <- documentRegistry.countsByCollection()
+        allCollections <- documentRegistry.listCollections().map(_.filter(allowed.collection))
+        docCounts <- documentRegistry.readableCounts(allowed.auth).map(_.map(c => c.name -> c.documentCount).toMap)
         runtimeConfig <- runtimeConfigManager.get
 
         defaultEffective = EffectiveCollectionConfig(
@@ -150,7 +153,7 @@ object CollectionConfigRoutes {
 
     // POST /api/v1/collections/{name}/config/preview - Preview effective config for a file
     case (req @ POST -> "api" /: "v1" /: "collections" /: CollectionRoute.ConfigPreview(collection)) as principal =>
-      for {
+      access(principal).flatMap(ifVisible(_, collection)(for {
         request <- req.as[EffectiveConfigPreviewRequest]
         runtimeConfig <- runtimeConfigManager.get
 
@@ -171,8 +174,16 @@ object CollectionConfigRoutes {
           effectiveConfig = effective,
           configResolutionPath = resolutionPath
         ).asJson)
-      } yield response
+      } yield response))
   })
+
+  /**
+   * Run `operation` if `access` admits `collection`. The 404 is the same whether or not the
+   * collection exists, in llm4s or as a chunking config only.
+   */
+  private def ifVisible(access: Access, collection: String)(operation: => IO[Response[IO]]): IO[Response[IO]] =
+    if (access.collection(collection)) operation
+    else NotFound(ErrorResponse.notFound(s"Collection not found: $collection").asJson)
 
   private val validStrategies = Set("simple", "sentence", "markdown", "semantic")
 

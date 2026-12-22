@@ -722,7 +722,7 @@ paths:
     get:
       tags: [Documents]
       summary: Document, chunk and collection counts
-      description: "Auth: authenticated; access tokens need `documents:read`."
+      description: "Auth: authenticated; access tokens need `documents:read`. Counts only the collections the caller may use and the documents they can read; administrators get everything."
       responses:
         '200':
           description: Statistics
@@ -740,7 +740,7 @@ paths:
     get:
       tags: [Sync]
       summary: Sync status
-      description: "Auth: admin, or an access token with `sync:read`."
+      description: "Auth: admin, or an access token with `sync:read`; the counts of a token restricted to collections cover only those."
       responses:
         '200':
           description: Sync status
@@ -1295,8 +1295,8 @@ paths:
   /api/v1/collections/configs:
     get:
       tags: [Collections]
-      summary: Chunking configuration of every collection
-      description: "Auth: authenticated (access tokens need the `admin` scope)."
+      summary: Chunking configuration of the collections with documents
+      description: "Auth: authenticated (access tokens need the `admin` scope). Lists only the collections the caller may query, and counts only the documents they can read."
       responses:
         '200':
           description: Collection configurations and the default
@@ -1416,7 +1416,7 @@ paths:
     get:
       tags: [Collections]
       summary: A collection's chunking configuration
-      description: "Auth: authenticated (access tokens need the `admin` scope)."
+      description: "Auth: authenticated (access tokens need the `admin` scope). 404 if the caller may not query the collection."
       responses:
         '200':
           description: Custom and effective configuration
@@ -1426,6 +1426,8 @@ paths:
                 $ref: '#/components/schemas/CollectionConfigResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
     put:
       tags: [Collections]
       summary: Set a collection's chunking configuration
@@ -1483,7 +1485,7 @@ paths:
     post:
       tags: [Collections]
       summary: Which chunking configuration a file would get
-      description: "Auth: authenticated (read-only; access tokens need the `admin` scope)."
+      description: "Auth: authenticated (read-only; access tokens need the `admin` scope). 404 if the caller may not query the collection."
       parameters:
         - name: collection
           in: path
@@ -1523,6 +1525,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   # ============================================================
   # Principals

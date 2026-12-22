@@ -407,6 +407,11 @@ GET /api/v1/stats
 }
 ```
 
+Administrators, access tokens without a collection restriction and, without permission mode, every
+user get the whole installation. For anyone else the list and all three totals cover only the
+collections they may use and, for users, only the documents they can read; a collection in which
+they can read none is listed with zeros.
+
 ---
 
 ## Permissions

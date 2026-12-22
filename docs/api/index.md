@@ -126,7 +126,7 @@ in those collections (and their descendants), and may only query patterns inside
 | DELETE | [`/api/v1/documents`](/api/documents#batch-delete) | `documents:write` | Batch delete |
 | DELETE | [`/api/v1/documents?all=true`](/api/documents#clear) | Admin | Delete every document |
 | GET | [`/api/v1/collections`](/api/documents#collections) | `documents:read` | Collection names |
-| GET | [`/api/v1/stats`](/api/documents#stats) | `documents:read` | Document/chunk statistics |
+| GET | [`/api/v1/stats`](/api/documents#stats) | `documents:read` | Document/chunk statistics of what the caller may read |
 | GET | [`/api/v1/sync/status`](/api/sync#status) | Ingester `sync:read` | Sync status |
 | GET | [`/api/v1/sync/documents`](/api/sync#list) | Ingester `sync:read` | Document states |
 | GET | [`/api/v1/sync/documents/{id}`](/api/sync#get) | Ingester `sync:read` | One document's state |
@@ -167,11 +167,11 @@ in those collections (and their descendants), and may only query patterns inside
 | POST | [`/api/v1/config/runtime/validate`](/api/config#runtime-validate) | Admin | Validate proposed settings |
 | GET | [`/api/v1/config/runtime/history`](/api/config#runtime-history) | Admin | Change history |
 | GET | [`/api/v1/config/runtime/meta`](/api/config#runtime-meta) | Authenticated | Setting descriptions |
-| GET | [`/api/v1/collections/configs`](/api/chunking#collection-configs) | Authenticated | Every collection's chunking config |
-| GET | [`/api/v1/collections/{name}/config`](/api/chunking#collection-config) | Authenticated | One collection's chunking config |
+| GET | [`/api/v1/collections/configs`](/api/chunking#collection-configs) | Authenticated | Chunking config of the collections the caller may query |
+| GET | [`/api/v1/collections/{name}/config`](/api/chunking#collection-config) | Authenticated | One collection's chunking config (`404` if the caller may not query it) |
 | PUT | [`/api/v1/collections/{name}/config`](/api/chunking#collection-config-update) | Admin | Set a collection's chunking config |
 | DELETE | [`/api/v1/collections/{name}/config`](/api/chunking#collection-config-delete) | Admin | Remove it |
-| POST | [`/api/v1/collections/{name}/config/preview`](/api/chunking#collection-config-preview) | Authenticated | Effective config for a file |
+| POST | [`/api/v1/collections/{name}/config/preview`](/api/chunking#collection-config-preview) | Authenticated | Effective config for a file (`404` if the caller may not query the collection) |
 | POST | [`/api/v1/chunking/preview`](/api/chunking#preview) | Authenticated | Preview chunking |
 | POST | [`/api/v1/chunking/compare`](/api/chunking#compare) | Authenticated | Compare strategies |
 | GET | [`/api/v1/chunking/strategies`](/api/chunking#strategies) | Authenticated | Strategies |

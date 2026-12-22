@@ -338,6 +338,13 @@ class RAGService(
 
   def getSyncStatus: IO[SyncStatusResponse] = getStats.flatMap(stats.syncStatus)
 
+  /** Statistics of the documents `auth` may read in the collections `visible` admits. */
+  def getStatsFor(visible: String => Boolean, auth: UserAuthorization): IO[StatsResponse] = stats.getStatsFor(visible, auth)
+
+  /** [[getSyncStatus]] with the counts of [[getStatsFor]]. */
+  def getSyncStatusFor(visible: String => Boolean, auth: UserAuthorization): IO[SyncStatusResponse] =
+    getStatsFor(visible, auth).flatMap(stats.syncStatus)
+
   def getDetailedStats: IO[DetailedStatsResponse] = getStats.flatMap(stats.detailedStats)
 
   def getCollectionDetails: IO[CollectionsResponse] = stats.collectionDetails

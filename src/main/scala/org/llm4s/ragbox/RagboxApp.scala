@@ -185,7 +185,7 @@ object RagboxApp {
         VisibilityRoutes.routes(ragService),
         ChunkingRoutes.routes(chunkingService),
         RuntimeConfigRoutes.routes(runtimeConfigManager),
-        CollectionConfigRoutes.routes(collectionConfigRegistry, ragService.getDocumentRegistry, runtimeConfigManager),
+        CollectionConfigRoutes.routes(collectionConfigRegistry, ragService.getDocumentRegistry, runtimeConfigManager, Access.of(ragService, _)),
         AnalyticsRoutes.routes(queryLogRegistry),
         SuggestionRoutes.routes(suggestionService),
         ExperimentRoutes.routes(experimentService),

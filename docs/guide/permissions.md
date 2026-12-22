@@ -237,6 +237,9 @@ sets (and overwrites) these headers.
   collection **and** its `readableBy` is empty or names them or one of their groups (see
   [Limiting who can read a document](#limiting-who-can-read-a-document)). Listings and their
   totals leave other documents out, and `GET /api/v1/documents/{id}` answers `404` for them.
+- `GET /api/v1/stats` and the collection chunking configurations cover only those collections, and
+  count only the documents the user can read; the configuration of any other collection answers
+  `404`.
 - Documents can only be created in collections the user may query, and only documents they can
   read can be changed or deleted (`403` otherwise).
 - Administrative endpoints answer `403`: creating/deleting collections and changing their

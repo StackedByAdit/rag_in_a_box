@@ -3,7 +3,9 @@ package org.llm4s.ragbox.registry
 import cats.effect.IO
 import io.circe.parser._
 import io.circe.syntax._
+import org.llm4s.rag.permissions.UserAuthorization
 import org.llm4s.ragbox.db.ConnectionPool
+import org.llm4s.ragbox.model.CollectionStats
 
 import java.sql.{PreparedStatement, ResultSet, Timestamp}
 import java.time.Instant
@@ -356,6 +358,27 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
       val counts = Map.newBuilder[String, Int]
       while (rs.next()) {
         counts += rs.getString(1) -> rs.getInt(2)
+      }
+      counts.result()
+    } finally {
+      stmt.close()
+    }
+  }
+
+  override def readableCounts(auth: UserAuthorization): IO[Seq[CollectionStats]] = ConnectionPool.withConnection(dataSource) { connection =>
+    val stmt = connection.prepareStatement(
+      """SELECT COALESCE(collection, 'default'), COUNT(*) FILTER (WHERE readable),
+        |       COALESCE(SUM(chunk_count) FILTER (WHERE readable), 0)
+        |FROM (SELECT collection, chunk_count, (? OR readable_by = '{}' OR readable_by && ?) AS readable FROM document_registry) d
+        |GROUP BY 1""".stripMargin
+    )
+    try {
+      stmt.setBoolean(1, auth.isAdmin)
+      stmt.setArray(2, connection.createArrayOf("integer", auth.asSeq.map(Int.box).toArray))
+      val rs = stmt.executeQuery()
+      val counts = Seq.newBuilder[CollectionStats]
+      while (rs.next()) {
+        counts += CollectionStats(rs.getString(1), rs.getInt(2), rs.getInt(3))
       }
       counts.result()
     } finally {
