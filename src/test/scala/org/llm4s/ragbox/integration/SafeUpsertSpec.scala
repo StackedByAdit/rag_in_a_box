@@ -275,7 +275,7 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
         f.entry shouldBe Some(before.copy(contentHash = "incomplete"))
 
         a[RuntimeException] should be thrownBy put("new-doc", "missing")
-        service.listDocumentEntries.unsafeRunSync().map(_.documentId) shouldBe Seq("doc")
+        service.getDocumentRegistry.listEntries().unsafeRunSync().map(_.documentId) shouldBe Seq("doc")
       }
     }.unsafeRunSync()
   }

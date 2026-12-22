@@ -11,7 +11,7 @@ import org.llm4s.ragbox.auth.{PermissionContext, Principal}
 import org.llm4s.ragbox.config.{AppConfig, RuntimeSettings}
 import org.llm4s.ragbox.service.Llm4sPipeline.{ChatTurn, PipelineSettings}
 import org.llm4s.ragbox.model._
-import org.llm4s.ragbox.registry.{CollectionConfigRegistry, DocumentEntry, DocumentEntryPage, DocumentRegistry, PgDocumentRegistry}
+import org.llm4s.ragbox.registry.{CollectionConfigRegistry, CollectionScope, DocumentEntry, DocumentEntryPage, DocumentRegistry, PgDocumentRegistry}
 import org.llm4s.ragbox.store.{ChunkStore, PgChunkStore}
 
 import javax.sql.DataSource
@@ -258,17 +258,26 @@ class RAGService(
 
   def markSyncComplete(): IO[Unit] = documentRegistry.markSyncComplete()
 
-  def listDocumentEntries: IO[Seq[DocumentEntry]] = documentRegistry.listEntries()
-
   /** A page of registry entries for the sync API (see `DocumentRegistry.listEntriesPage`). */
   def listDocumentEntriesPage(
     since: Option[java.time.Instant],
-    collections: Option[Set[String]],
+    collections: CollectionScope,
     offset: Int,
     limit: Int,
     source: Option[String] = None
   ): IO[DocumentEntryPage] =
     documentRegistry.listEntriesPage(since, collections, offset, limit, source)
+
+  /** A page of the documents a caller may read (see `DocumentRegistry.listReadablePage`). */
+  def listReadablePage(
+    collections: CollectionScope,
+    auth: UserAuthorization,
+    collection: Option[String],
+    search: Option[String],
+    offset: Int,
+    limit: Int
+  ): IO[DocumentEntryPage] =
+    documentRegistry.listReadablePage(collections, auth, collection, search, offset, limit)
 
   def getDocumentEntries(documentIds: Seq[String]): IO[Seq[DocumentEntry]] = documentRegistry.getMultiple(documentIds)
 

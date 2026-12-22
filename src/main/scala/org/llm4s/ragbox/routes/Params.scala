@@ -77,7 +77,8 @@ object Params {
    * clamped rather than rejected.
    */
   final case class Paging(page: Int, pageSize: Int) {
-    def offset: Int = (page - 1) * pageSize
+    /** At most `Int.MaxValue`: a page that far out is past the end of anything. */
+    def offset: Int = ((page - 1).toLong * pageSize).min(Int.MaxValue).toInt
   }
 
   object Paging {

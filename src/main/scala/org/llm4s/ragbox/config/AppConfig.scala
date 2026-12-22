@@ -26,7 +26,8 @@ final case class AppConfig(
   security: SecurityConfig,
   metrics: MetricsConfig,
   production: ProductionConfig,
-  permissions: PermissionsConfig = PermissionsConfig()
+  permissions: PermissionsConfig = PermissionsConfig(),
+  queryLog: QueryLogConfig = QueryLogConfig()
 ) {
   /**
    * Validate the configuration.
@@ -147,6 +148,10 @@ final case class AppConfig(
 
     if (rag.chat.historyMessages < 0) {
       errors += s"RAG_CHAT_HISTORY_MESSAGES must be non-negative (got ${rag.chat.historyMessages})"
+    }
+
+    queryLog.retentionDays.filter(_ < 1).foreach { days =>
+      errors += s"QUERY_LOG_RETENTION_DAYS must be at least 1 (got $days); leave it unset to keep query logs forever"
     }
 
     errors.toList
@@ -550,6 +555,15 @@ final case class PermissionsConfig(
 )
 
 /**
+ * Query log settings.
+ *
+ * @param retentionDays delete query log entries older than this many days; None keeps them forever
+ */
+final case class QueryLogConfig(
+  retentionDays: Option[Int] = None
+)
+
+/**
  * Production hardening configuration.
  */
 final case class ProductionConfig(
@@ -794,6 +808,10 @@ object AppConfig {
       permissions = PermissionsConfig(
         // Not wrapped in Try: an invalid PERMISSIONS_REQUIRED value should fail loudly
         required = config.hasPath("permissions.required") && config.getBoolean("permissions.required")
+      ),
+      queryLog = QueryLogConfig(
+        // A value that is not a number fails startup, rather than silently keeping entries forever
+        retentionDays = getOptionalString(config, "query-log.retention-days").map(_ => config.getInt("query-log.retention-days"))
       )
     )
   }

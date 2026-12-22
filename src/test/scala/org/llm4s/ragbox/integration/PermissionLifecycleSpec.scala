@@ -165,7 +165,7 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
         searchIds(service) shouldBe empty
         storedVectors(db, "doc-energy") shouldBe empty
         storedVectors(db, "doc-default") shouldBe empty
-        service.listDocumentEntries.unsafeRunSync() shouldBe empty
+        service.getDocumentRegistry.listEntries().unsafeRunSync() shouldBe empty
         service.collections.get.exists(CollectionPath.unsafe("energy")) shouldBe Right(true)
 
         // The collections still take documents

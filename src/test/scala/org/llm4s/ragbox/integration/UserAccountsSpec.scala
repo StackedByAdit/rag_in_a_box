@@ -88,6 +88,7 @@ class UserAccountsSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   // ---------------------------------------------------------------- first admin (#84)
 
   "Servers starting together on an empty database" should "all come up, with one admin" in withContainers { pg =>
+    val username = "first-admin" // only this test's: suites running in parallel log to the same logger
     pool(freshDatabase(pg)).use { ds =>
       LogCapture.of(classOf[AuthService]).use { logs =>
         (1 to Rounds).toList.traverse_ { round =>
@@ -96,16 +97,16 @@ class UserAccountsSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
             before <- logs.messages.map(_.size)
             // Each with its own ADMIN_PASSWORD, so it shows which one created the admin
             started <- together((1 to 6).toList.map { i =>
-              val config = auth.copy(basic = BasicAuthConfig("admin", Some(s"$AdminPassword-$i")))
+              val config = auth.copy(basic = BasicAuthConfig(username, Some(s"$AdminPassword-$i")))
               UserRegistry(ds).flatMap(AuthService(_, config)).attempt
             })
             users <- UserRegistry(ds).flatMap(_.list())
             logged <- logs.messages.map(_.drop(before))
           } yield withClue(s"round $round: ") {
             started.collect { case Left(e) => e } shouldBe empty
-            users.map(u => (u.username, u.role)) shouldBe Seq(("admin", UserRole.Admin))
+            users.map(u => (u.username, u.role)) shouldBe Seq((username, UserRole.Admin))
             // Only the server that created the admin says its password is the one to use
-            logged.count(_.contains("password from ADMIN_PASSWORD")) shouldBe 1
+            logged.count(_.contains(s"'$username' (password from ADMIN_PASSWORD)")) shouldBe 1
           }
         }
       }
@@ -308,19 +309,20 @@ class UserAccountsSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   }
 
   "The old default admin password" should "be replaced by one of several servers starting together" in withContainers { pg =>
+    val username = "old-admin" // only this test's: suites running in parallel log to the same logger
     pool(freshDatabase(pg)).use { ds =>
       LogCapture.of(classOf[AuthService]).use { logs =>
         for {
           registry <- UserRegistry(ds)
-          _ <- registry.create("admin", PasswordHashing.hash("admin", 1000), UserRole.Admin)
+          _ <- registry.create(username, PasswordHashing.hash("admin", 1000), UserRole.Admin)
           services <- together((1 to 6).toList.map { i =>
-            AuthService(registry, auth.copy(basic = BasicAuthConfig("admin", Some(s"$AdminPassword-$i"))))
+            AuthService(registry, auth.copy(basic = BasicAuthConfig(username, Some(s"$AdminPassword-$i"))))
           })
-          works <- (1 to 6).toList.traverse(i => services.head.authenticate("admin", s"$AdminPassword-$i"))
+          works <- (1 to 6).toList.traverse(i => services.head.authenticate(username, s"$AdminPassword-$i"))
           logged <- logs.messages
         } yield {
           works.count(_.isInstanceOf[AuthResult.Success]) shouldBe 1
-          logged.count(_.contains("has been reset to ADMIN_PASSWORD")) shouldBe 1
+          logged.count(m => m.contains(s"'$username'") && m.contains("has been reset to ADMIN_PASSWORD")) shouldBe 1
         }
       }
     }.unsafeRunSync()

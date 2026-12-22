@@ -77,6 +77,7 @@ See [values.yaml](values.yaml) for the full list of configurable parameters.
 | `config.cors.allowedOrigins` | Origins allowed to call the API from a browser (`*` for any) | same-origin only |
 | `config.rateLimit.trustedProxies` | Proxies whose `X-Forwarded-For` is believed | private ranges |
 | `config.rateLimit.loginMaxAttempts` | Failed logins per IP and per username per window | `10` |
+| `config.queryLog.retentionDays` | Delete query log entries (questions and user ids) older than this many days | kept forever |
 | `config.metrics.requireAuth` | `/metrics` for administrators only | `true` |
 | `ingress.enabled` | Enable ingress | `false` |
 | `ingestion.*` | Ingestion settings (`INGEST_DIR`, `INGEST_SCHEDULE`, `INGEST_URL_ALLOWED_HOSTS`, ...) | unset |

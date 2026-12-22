@@ -51,9 +51,9 @@ class DocumentRegistrySpec extends AnyFlatSpec with Matchers {
       _ <- registry.put(entry("a2", Some("api"), Some("docs")))
       _ <- registry.put(entry("c1", Some("confluence")))
       _ <- registry.put(entry("u1", None))
-      api <- registry.listEntriesPage(None, None, 0, 10, Some("api"))
-      apiInDocs <- registry.listEntriesPage(None, Some(Set("docs")), 0, 10, Some("api"))
-      all <- registry.listEntriesPage(None, None, 0, 10)
+      api <- registry.listEntriesPage(None, CollectionScope.All, 0, 10, Some("api"))
+      apiInDocs <- registry.listEntriesPage(None, CollectionScope.Under(Set("docs")), 0, 10, Some("api"))
+      all <- registry.listEntriesPage(None, CollectionScope.All, 0, 10)
     } yield (api, apiInDocs, all)).unsafeRunSync()
     page._1.entries.map(_.documentId).toSet `shouldBe` Set("a1", "a2")
     page._1.total `shouldBe` 2

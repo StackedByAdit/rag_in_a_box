@@ -211,6 +211,7 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 - [ ] Leave `ALLOWED_ORIGINS` unset (same-origin only) unless a browser app on another origin needs the API
 - [ ] Enable `RATE_LIMIT_ENABLED=true` and set `RATE_LIMIT_TRUSTED_PROXIES` to your proxies' addresses
 - [ ] Keep `METRICS_REQUIRE_AUTH=true` (scrape with a bearer credential), or keep `/metrics` off untrusted networks
+- [ ] Decide how long to keep users' questions: the query log keeps them, with user ids, forever unless `QUERY_LOG_RETENTION_DAYS` is set
 - [ ] Use TLS termination (nginx, traefik, or cloud load balancer)
 - [ ] Restrict database access to application only
 - [ ] Use secrets management (Vault, AWS Secrets Manager, etc.)

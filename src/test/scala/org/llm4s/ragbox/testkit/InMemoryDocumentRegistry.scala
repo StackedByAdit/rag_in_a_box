@@ -1,7 +1,8 @@
 package org.llm4s.ragbox.testkit
 
 import cats.effect.IO
-import org.llm4s.ragbox.registry.{DocumentEntry, DocumentRegistry, SyncInfo}
+import org.llm4s.rag.permissions.UserAuthorization
+import org.llm4s.ragbox.registry.{CollectionScope, DocumentEntry, DocumentEntryPage, DocumentRegistry, SyncInfo}
 import java.time.Instant
 import scala.collection.mutable
 
@@ -35,6 +36,20 @@ class InMemoryDocumentRegistry extends DocumentRegistry {
 
   override def listEntriesSince(since: Instant): IO[Seq[DocumentEntry]] =
     IO.pure(documents.values.filter(_.updatedAt.isAfter(since)).toSeq)
+
+  override def listReadablePage(
+    collections: CollectionScope,
+    auth: UserAuthorization,
+    collection: Option[String],
+    search: Option[String],
+    offset: Int,
+    limit: Int
+  ): IO[DocumentEntryPage] = IO {
+    val all = DocumentListing.list(
+      documents.values.toSeq, e => collections(e.collection.getOrElse("default")) && e.readableTo(auth), collection, search
+    )
+    DocumentEntryPage(all.slice(offset, offset + limit), all.size)
+  }
 
   override def getMultiple(documentIds: Seq[String]): IO[Seq[DocumentEntry]] =
     IO.pure(documentIds.flatMap(documents.get))

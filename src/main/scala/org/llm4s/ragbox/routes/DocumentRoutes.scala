@@ -126,50 +126,6 @@ object DocumentRoutes {
       updatedAt = Some(entry.updatedAt)
     )
 
-  /**
-   * Filter, sort (most recently updated first) and paginate registry entries.
-   * Out-of-range page/pageSize values are clamped rather than rejected.
-   *
-   * Filtering happens in memory over the registry listing, which is fine for
-   * the admin UI at demo scale; pushing it into SQL is a follow-up.
-   */
-  private[routes] def buildListResponse(
-    entries: Seq[DocumentEntry],
-    pageOpt: Option[Int],
-    pageSizeOpt: Option[Int],
-    collectionOpt: Option[String],
-    searchOpt: Option[String]
-  ): DocumentListResponse = {
-    val paging = Paging(pageOpt, pageSizeOpt, DefaultPageSize, MaxPageSize)
-    val collection = collectionOpt.map(_.trim).filter(_.nonEmpty)
-    val search = searchOpt.map(_.trim.toLowerCase).filter(_.nonEmpty)
-
-    val filtered = entries
-      .map(toDocumentInfo)
-      .filter(d => collection.forall(c => d.collection.contains(c)))
-      .filter { d =>
-        search.forall { q =>
-          d.id.toLowerCase.contains(q) ||
-          d.filename.toLowerCase.contains(q) ||
-          d.metadata.get("title").exists(_.toLowerCase.contains(q))
-        }
-      }
-      .sortBy(d => (-d.updatedAt.orElse(d.createdAt).map(_.toEpochMilli).getOrElse(0L), d.id))
-
-    val offset = paging.offset.toLong
-    val pageItems =
-      if (offset >= filtered.size) Seq.empty
-      else filtered.slice(offset.toInt, offset.toInt + paging.pageSize)
-
-    DocumentListResponse(
-      documents = pageItems,
-      total = filtered.size,
-      page = paging.page,
-      pageSize = paging.pageSize,
-      hasMore = offset + pageItems.size < filtered.size
-    )
-  }
-
   // Query params for enhanced sync endpoint
   object IncludeParam extends OptionalQueryParamDecoderMatcher[String]("include")
 
@@ -388,9 +344,20 @@ object DocumentRoutes {
         :? Page(pageOpt) +& PageSize(pageSizeOpt) +& CollectionParam(collectionOpt) +& SearchParam(searchOpt) as principal =>
       Authz.requireScope(principal, TokenScope.DocumentsRead) {
         withValid((opt(pageOpt), opt(pageSizeOpt)).tupled) { case (page, pageSize) =>
-          (ragService.listDocumentEntries, Access.of(ragService, principal)).flatMapN { (docs, access) =>
-            Ok(buildListResponse(docs.filter(access.document), page, pageSize, collectionOpt, searchOpt).asJson)
-          }
+          val paging = Paging(page, pageSize, DefaultPageSize, MaxPageSize)
+          val collection = collectionOpt.map(_.trim).filter(_.nonEmpty)
+          val search = searchOpt.map(_.trim).filter(_.nonEmpty)
+          Access.of(ragService, principal)
+            .flatMap(a => ragService.listReadablePage(a.collection, a.auth, collection, search, paging.offset, paging.pageSize))
+            .flatMap { result =>
+              Ok(DocumentListResponse(
+                documents = result.entries.map(toDocumentInfo),
+                total = result.total,
+                page = paging.page,
+                pageSize = paging.pageSize,
+                hasMore = paging.offset + result.entries.size < result.total
+              ).asJson)
+            }
         }
       }
 
@@ -507,7 +474,7 @@ object DocumentRoutes {
           sourceOpt.flatMap(invalidSource).getOrElse {
             val paging = Paging(page, pageSize, DefaultSyncPageSize, MaxSyncPageSize)
             val includeFields = includeOpt.map(_.split(",").map(_.trim.toLowerCase).toSet).getOrElse(Set.empty)
-            ragService.listDocumentEntriesPage(since, principal.collections, paging.offset, paging.pageSize, sourceOpt).flatMap { result =>
+            ragService.listDocumentEntriesPage(since, principal.collectionScope, paging.offset, paging.pageSize, sourceOpt).flatMap { result =>
               Ok(DocumentSyncListResponse(
                 documents = result.entries.map(e => syncState(e, includeFields.contains("hash"), includeFields.contains("updatedat"))),
                 total = result.total,

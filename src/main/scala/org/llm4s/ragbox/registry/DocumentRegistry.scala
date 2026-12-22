@@ -65,18 +65,29 @@ final case class SyncInfo(
 )
 
 /**
+ * Which collections a caller may see. A predicate on collection names ("default" for documents
+ * with none) that is also data, so [[PgDocumentRegistry]] can apply the same rule in SQL.
+ */
+enum CollectionScope extends (String => Boolean) {
+  case All
+  /** `roots` and the collections below them (`a/b` is below `a`): an access token's restriction. */
+  case Under(roots: Set[String])
+  /** Just `names`: the collections a user may query, where a sub-collection has its own readers. */
+  case Exactly(names: Set[String])
+
+  def apply(collection: String): Boolean = this match {
+    case All => true
+    case Under(roots) => roots.exists(root => collection == root || collection.startsWith(root + "/"))
+    case Exactly(names) => names.contains(collection)
+  }
+}
+
+/**
  * Trait for document registry operations.
  *
  * The document registry tracks which documents have been ingested,
  * their content hashes for change detection, and sync status.
  */
-object DocumentRegistry {
-
-  /** `collection` is one of `allowed` or below one (`a/b` is below `a`). */
-  def inCollections(collection: String, allowed: Set[String]): Boolean =
-    allowed.exists(a => collection == a || collection.startsWith(a + "/"))
-}
-
 trait DocumentRegistry {
 
   /**
@@ -116,26 +127,41 @@ trait DocumentRegistry {
 
   /**
    * A page of entries for the sync API: those updated after `since` (ordered by update time)
-   * or all (ordered by indexing time), restricted to `collections` and their sub-collections
-   * when given ("default" is the documents with no collection), and to the documents sync source
-   * `source` owns when given.
+   * or all (ordered by indexing time), restricted to `collections` ("default" is the documents
+   * with no collection), and to the documents sync source `source` owns when given.
    *
    * The default filters [[listEntries]] in memory; database registries override it with a
    * paged query.
    */
   def listEntriesPage(
     since: Option[Instant],
-    collections: Option[Set[String]],
+    collections: CollectionScope,
     offset: Int,
     limit: Int,
     source: Option[String] = None
   ): IO[DocumentEntryPage] =
     since.fold(listEntries())(listEntriesSince).map { entries =>
-      val visible = collections.fold(entries)(allowed =>
-        entries.filter(e => DocumentRegistry.inCollections(e.collection.getOrElse("default"), allowed))
-      ).filter(e => source.forall(s => e.sourceId.contains(s)))
+      val visible = entries.filter(e =>
+        collections(e.collection.getOrElse("default")) && source.forall(s => e.sourceId.contains(s)))
       DocumentEntryPage(visible.slice(offset, offset + limit), visible.size)
     }
+
+  /**
+   * A page of the documents in `collections` that `auth` may read ([[DocumentEntry.readableTo]]),
+   * most recently updated first (to the millisecond, then by id).
+   *
+   * @param collection only documents shown under this collection: their own or, when they have
+   *                   none, the one their metadata names
+   * @param search only documents whose id, filename or title contains this text, ignoring case
+   */
+  def listReadablePage(
+    collections: CollectionScope,
+    auth: UserAuthorization,
+    collection: Option[String],
+    search: Option[String],
+    offset: Int,
+    limit: Int
+  ): IO[DocumentEntryPage]
 
   /**
    * When the earliest current document was indexed and the latest one updated (None when there

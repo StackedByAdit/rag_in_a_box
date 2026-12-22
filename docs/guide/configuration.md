@@ -482,6 +482,19 @@ The limit applies to every request body, whatever the method: a larger `Content-
 refused up front, and bodies without one (chunked) are counted as they are read. Either way the
 answer is `413 Payload Too Large`.
 
+### Query Log Retention
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `QUERY_LOG_RETENTION_DAYS` | - (kept forever) | Delete query log entries older than this many days, at least 1 |
+
+**By default every question and the id of the user who asked it are kept forever** in the
+`query_logs` table. With a retention age, the server deletes older entries soon after it starts and
+then once a day, in small batches; several replicas can do so at the same time. A failed run is
+logged and tried again the next day. `0`, a negative number or a value that is not a number fails
+startup. See [Retention](analytics.md#retention) for what goes with the
+entries, and what does not: chat history is stored separately and is not deleted.
+
 ### Graceful Shutdown
 
 | Variable | Default | Description |

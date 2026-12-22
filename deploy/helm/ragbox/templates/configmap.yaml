@@ -85,6 +85,14 @@ data:
   REQUEST_SIZE_ENABLED: {{ .Values.config.requestSize.enabled | quote }}
   MAX_BODY_SIZE_MB: {{ .Values.config.requestSize.maxBodySizeMb | quote }}
 
+  {{- with .Values.config.queryLog }}
+  {{- if not (has (toString .retentionDays) (list "" "<nil>")) }}
+
+  # Query log
+  QUERY_LOG_RETENTION_DAYS: {{ .retentionDays | quote }}
+  {{- end }}
+  {{- end }}
+
   # Shutdown
   SHUTDOWN_TIMEOUT_SECONDS: {{ .Values.config.shutdown.timeoutSeconds | quote }}
 

@@ -248,9 +248,6 @@ class MockRAGService(
       chunkCount = chunkCount
     )
 
-  override def listDocumentEntries: IO[Seq[DocumentEntry]] =
-    documentRegistry.listEntries()
-
   override def listCollections: IO[Seq[String]] =
     documentRegistry.listCollections()
 

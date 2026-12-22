@@ -21,8 +21,8 @@ The query log, analytics summaries, feedback and optimization suggestions. See t
 ---
 
 **Auth:** everything under `/api/v1/analytics` is **Admin** only (the query log contains every
-user's questions). `POST /api/v1/feedback` is for the user who asked the query, or an
-administrator (access tokens need the `query` scope).
+user's questions, by default [forever](/guide/analytics#retention)). `POST /api/v1/feedback` is
+for the user who asked the query, or an administrator (access tokens need the `query` scope).
 
 Time parameters (`from`, `to`) are ISO-8601 instants such as `2026-01-01T00:00:00Z`.
 

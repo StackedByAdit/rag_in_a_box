@@ -7,7 +7,7 @@ import org.llm4s.rag.permissions.UserAuthorization
 import org.llm4s.ragbox.db.ConnectionPool
 import org.llm4s.ragbox.model.CollectionStats
 
-import java.sql.{PreparedStatement, ResultSet, Timestamp}
+import java.sql.{Connection, ResultSet, Timestamp}
 import java.time.Instant
 import javax.sql.DataSource
 
@@ -18,7 +18,7 @@ import javax.sql.DataSource
  * across application restarts.
  */
 class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
-  import PgDocumentRegistry.EntryColumns
+  import PgDocumentRegistry.{EntryColumns, ReadableBy}
 
   override def get(documentId: String): IO[Option[DocumentEntry]] = ConnectionPool.withConnection(dataSource) { connection =>
     val sql =
@@ -136,60 +136,102 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
     }
   }
 
-  /** One query for the page and its total (`COUNT(*) OVER ()`). */
   override def listEntriesPage(
     since: Option[Instant],
-    collections: Option[Set[String]],
+    collections: CollectionScope,
     offset: Int,
     limit: Int,
     source: Option[String]
   ): IO[DocumentEntryPage] = ConnectionPool.withConnection(dataSource) { connection =>
-    // Each condition with the binder of its one parameter.
-    // "default" stands for no collection; a collection includes its sub-collections
-    val conditions: List[(String, (PreparedStatement, Int) => Unit)] =
-      since.toList.map(s => "updated_at > ?" -> ((st: PreparedStatement, i: Int) => st.setTimestamp(i, Timestamp.from(s)))) ++
-        collections.toList.map(c =>
-          ("EXISTS (SELECT 1 FROM unnest(?::text[]) AS a(c) " +
-            "WHERE COALESCE(collection, 'default') = a.c OR left(COALESCE(collection, 'default'), length(a.c) + 1) = a.c || '/')") ->
-            ((st: PreparedStatement, i: Int) => st.setArray(i, connection.createArrayOf("text", c.toArray[AnyRef])))
-        ) ++
-        source.toList.map(s => "source_id = ?" -> ((st: PreparedStatement, i: Int) => st.setString(i, s)))
-    val where = if (conditions.isEmpty) "" else conditions.map(_._1).mkString("WHERE ", " AND ", "")
-    def bindConditions(st: PreparedStatement): Int = {
-      conditions.zipWithIndex.foreach { case ((_, bind), i) => bind(st, i + 1) }
-      conditions.size
+    page(
+      connection,
+      since.toList.map(s => Condition("updated_at > ?", Timestamp.from(s))) ++
+        inScope(connection, collections) ++
+        source.toList.map(Condition("source_id = ?", _)),
+      if (since.isDefined) "updated_at, document_id" else "indexed_at, document_id",
+      offset, limit
+    )
+  }
+
+  override def listReadablePage(
+    collections: CollectionScope,
+    auth: UserAuthorization,
+    collection: Option[String],
+    search: Option[String],
+    offset: Int,
+    limit: Int
+  ): IO[DocumentEntryPage] =
+    // PostgreSQL text cannot hold NUL (it would refuse the parameter), so nothing matches it
+    if ((collection ++ search).exists(_.contains('\u0000'))) IO.pure(DocumentEntryPage(Seq.empty, 0))
+    else ConnectionPool.withConnection(dataSource) { connection =>
+      page(
+        connection,
+        inScope(connection, collections) ++
+          List(Condition(ReadableBy, auth.isAdmin, principalIds(connection, auth))) ++
+          collection.toList.map(Condition("COALESCE(collection, metadata->>'collection') = ?", _)) ++
+          // Both sides lower-cased by the database, so they always agree (in a database with the C locale,
+          // for ASCII letters only). A missing filename shows as the id, which is searched anyway
+          search.toList.map(q => Condition(
+            Seq("document_id", "metadata->>'filename'", "metadata->>'title'")
+              .map(field => s"strpos(lower($field), lower(?)) > 0").mkString("(", " OR ", ")"),
+            q, q, q
+          )),
+        // "C": by code point, whatever the database's locale
+        "date_trunc('milliseconds', updated_at) DESC, document_id COLLATE \"C\"",
+        offset, limit
+      )
     }
-    val order = if (since.isDefined) "updated_at, document_id" else "indexed_at, document_id"
-    val sql =
-      s"""SELECT $EntryColumns, COUNT(*) OVER () AS total
-        |FROM document_registry $where ORDER BY $order OFFSET ? LIMIT ?""".stripMargin
-    val stmt = connection.prepareStatement(sql)
-    try {
-      val bound = bindConditions(stmt)
-      stmt.setInt(bound + 1, offset)
-      stmt.setInt(bound + 2, limit)
-      val rs = stmt.executeQuery()
+
+  /** A `WHERE` condition and the values of its parameters. */
+  private final case class Condition(sql: String, values: Any*)
+
+  /** [[CollectionScope]] in SQL. Names are compared as plain text, so `%`, `_` and `\` are nothing special. */
+  private def inScope(connection: Connection, scope: CollectionScope): List[Condition] = {
+    def array(names: Set[String]) = connection.createArrayOf("text", names.toArray[AnyRef])
+    scope match {
+      case CollectionScope.All => Nil
+      case CollectionScope.Under(roots) => List(Condition(
+        "EXISTS (SELECT 1 FROM unnest(?::text[]) AS a(c) " +
+          "WHERE COALESCE(collection, 'default') = a.c OR left(COALESCE(collection, 'default'), length(a.c) + 1) = a.c || '/')",
+        array(roots)
+      ))
+      case CollectionScope.Exactly(names) => List(Condition("COALESCE(collection, 'default') = ANY(?::text[])", array(names)))
+    }
+  }
+
+  private def principalIds(connection: Connection, auth: UserAuthorization): java.sql.Array =
+    connection.createArrayOf("integer", auth.asSeq.map(Int.box).toArray)
+
+  /** The page of entries that meet `conditions`, and how many do in all, in one query. */
+  private def page(connection: Connection, conditions: List[Condition], order: String, offset: Int, limit: Int): DocumentEntryPage = {
+    val matching = "FROM document_registry" + (if (conditions.isEmpty) "" else conditions.map(_.sql).mkString(" WHERE ", " AND ", ""))
+    val values = conditions.flatMap(_.values)
+    def query[A](sql: String, values: Seq[Any])(read: ResultSet => A): A = {
+      val stmt = connection.prepareStatement(sql)
+      try {
+        values.zipWithIndex.foreach { case (value, i) => stmt.setObject(i + 1, value) }
+        read(stmt.executeQuery())
+      } finally {
+        stmt.close()
+      }
+    }
+    // The count is a subquery rather than COUNT(*) OVER (), which would carry every matching row
+    // through the sort whole
+    val (entries, total) = query(
+      s"SELECT $EntryColumns, (SELECT COUNT(*) $matching) AS total $matching ORDER BY $order OFFSET ? LIMIT ?",
+      values ++ values ++ Seq(offset, limit)
+    ) { rs =>
       val entries = scala.collection.mutable.ArrayBuffer.empty[DocumentEntry]
       var total = 0
       while (rs.next()) {
         entries += rowToEntry(rs)
         total = rs.getInt("total")
       }
-      if (entries.nonEmpty || offset == 0) DocumentEntryPage(entries.toSeq, total)
-      else {
-        // Past the last page: the window total is not available, so count separately
-        val countStmt = connection.prepareStatement(s"SELECT COUNT(*) FROM document_registry $where")
-        try {
-          bindConditions(countStmt)
-          val countRs = countStmt.executeQuery()
-          DocumentEntryPage(Seq.empty, if (countRs.next()) countRs.getInt(1) else 0)
-        } finally {
-          countStmt.close()
-        }
-      }
-    } finally {
-      stmt.close()
+      (entries.toSeq, total)
     }
+    if (entries.nonEmpty || offset == 0) DocumentEntryPage(entries, total)
+    // Past the last page there is no row to carry the total, so count separately
+    else DocumentEntryPage(Seq.empty, query(s"SELECT COUNT(*) $matching", values)(rs => if (rs.next()) rs.getInt(1) else 0))
   }
 
   override def ingestionTimes(): IO[(Option[Instant], Option[Instant])] = ConnectionPool.withConnection(dataSource) { connection =>
@@ -367,14 +409,14 @@ class PgDocumentRegistry(dataSource: DataSource) extends DocumentRegistry {
 
   override def readableCounts(auth: UserAuthorization): IO[Seq[CollectionStats]] = ConnectionPool.withConnection(dataSource) { connection =>
     val stmt = connection.prepareStatement(
-      """SELECT COALESCE(collection, 'default'), COUNT(*) FILTER (WHERE readable),
+      s"""SELECT COALESCE(collection, 'default'), COUNT(*) FILTER (WHERE readable),
         |       COALESCE(SUM(chunk_count) FILTER (WHERE readable), 0)
-        |FROM (SELECT collection, chunk_count, (? OR readable_by = '{}' OR readable_by && ?) AS readable FROM document_registry) d
+        |FROM (SELECT collection, chunk_count, $ReadableBy AS readable FROM document_registry) d
         |GROUP BY 1""".stripMargin
     )
     try {
       stmt.setBoolean(1, auth.isAdmin)
-      stmt.setArray(2, connection.createArrayOf("integer", auth.asSeq.map(Int.box).toArray))
+      stmt.setArray(2, principalIds(connection, auth))
       val rs = stmt.executeQuery()
       val counts = Seq.newBuilder[CollectionStats]
       while (rs.next()) {
@@ -441,6 +483,9 @@ object PgDocumentRegistry {
   /** Columns read into a [[DocumentEntry]] by `rowToEntry`. */
   private val EntryColumns =
     "document_id, content_hash, chunk_count, metadata, collection, indexed_at, updated_at, readable_by, source_id"
+
+  /** [[DocumentEntry.readableTo]] in SQL; its parameters are `auth.isAdmin` and the ids of `auth`. */
+  private val ReadableBy = "(? OR readable_by = '{}' OR readable_by && ?)"
 
   /**
    * A PostgreSQL document registry. The schema is managed by Flyway ([[org.llm4s.ragbox.db.Migrations]]); this does no I/O.
