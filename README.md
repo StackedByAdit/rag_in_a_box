@@ -246,7 +246,7 @@ See [sdk/python/README.md](sdk/python/README.md).
 
 ```bash
 sbt test                 # unit tests; integration specs use Testcontainers (Docker)
-sbt assembly             # fat JAR in target/scala-3.7.1/
+sbt assembly             # fat JAR in target/scala-*/
 cd admin-ui && npm run test:run   # admin UI unit tests (npm run test:e2e: Playwright)
 cd sdk/python && pip install '.[dev]' && pytest
 ```

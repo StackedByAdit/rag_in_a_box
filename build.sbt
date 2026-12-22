@@ -26,7 +26,7 @@ lazy val root = (project in file("."))
     name := "rag-in-a-box",
     organization := "org.llm4s",
     // version is derived from git tags by sbt-dynver (tag v0.2.0 -> 0.2.0)
-    scalaVersion := "3.7.1",
+    scalaVersion := "3.9.0",
 
     // A build without git metadata (the Docker image build: .git is not in the context) gets its
     // version from RAGBOX_VERSION, which the release workflow passes as a build argument

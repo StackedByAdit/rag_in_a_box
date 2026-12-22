@@ -11,12 +11,15 @@ updates:
     groups:
       sbt-minor-patch:
         update-types: [minor, patch]
-        # A new Scala minor version is a choice of release line, so it gets its own pull request
+        # The compiler gets its own pull request
         exclude-patterns: ["org.scala-lang:*"]
     ignore:
       # sbt 2 is a migration, not an update
       - dependency-name: org.scala-sbt:sbt
         update-types: [version-update:semver-major]
+      # Stay on the Scala LTS line (3.9): a new minor version is a choice of release line
+      - dependency-name: "org.scala-lang:*"
+        update-types: [version-update:semver-minor]
 
   - package-ecosystem: npm
     directories: [/, /admin-ui]
