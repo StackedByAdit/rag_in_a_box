@@ -120,6 +120,9 @@ settings, then the runtime defaults. The settings apply to documents ingested af
 GET /api/v1/collections/configs
 ```
 
+The collections that have documents and that the caller may query. For anyone but an administrator
+`documentCount`, here and below, counts only the documents they can read (permission mode).
+
 ```json
 {
   "collections": [ { ...collection config response... } ],
@@ -150,6 +153,9 @@ GET /api/v1/collections/{name}/config
   "documentCount": 42
 }
 ```
+
+In permission mode a non-administrator gets `404` for a collection they may not query, the same as
+for one that does not exist. Otherwise a name without a configuration answers with the defaults.
 
 ### Set {#collection-config-update}
 
@@ -191,7 +197,7 @@ POST /api/v1/collections/{name}/config/preview
 { "filename": "notes.txt" }
 ```
 
-The collection is the one in the path.
+The collection is the one in the path; one the caller may not query answers `404`, as above.
 
 ```json
 {

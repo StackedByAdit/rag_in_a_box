@@ -119,8 +119,10 @@ class ApiConsistency54StackSpec extends AnyFlatSpec with Matchers with PgVectorF
     }
   }
 
-  "The chunking config preview" should "be open to any user, while changing the config stays admin-only" in withFixture() { f =>
+  "The chunking config preview" should "be open to any user who may query the collection, while changing the config stays admin-only" in withFixture() { f =>
     for {
+      _ <- List(Json.obj("path" -> "eng".asJson, "isLeaf" -> false.asJson), Json.obj("path" -> "eng/backend".asJson))
+        .traverse_(c => f.status(asAdmin(post("/api/v1/collections", c))).map(_ shouldBe Status.Created))
       preview <- f.run(as(f.alice)(post("/api/v1/collections/eng/backend/config/preview",
         Json.obj("collection" -> "eng/backend".asJson, "filename" -> "notes.md".asJson))))
       change <- f.status(as(f.alice)(put("/api/v1/collections/eng/backend/config", Json.obj("strategy" -> "sentence".asJson))))

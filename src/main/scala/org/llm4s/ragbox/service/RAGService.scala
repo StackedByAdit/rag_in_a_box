@@ -338,6 +338,13 @@ class RAGService(
 
   def getSyncStatus: IO[SyncStatusResponse] = getStats.flatMap(stats.syncStatus)
 
+  /** Statistics of the documents `auth` may read in the collections `visible` admits. */
+  def getStatsFor(visible: String => Boolean, auth: UserAuthorization): IO[StatsResponse] = stats.getStatsFor(visible, auth)
+
+  /** [[getSyncStatus]] with the counts of [[getStatsFor]]. */
+  def getSyncStatusFor(visible: String => Boolean, auth: UserAuthorization): IO[SyncStatusResponse] =
+    getStatsFor(visible, auth).flatMap(stats.syncStatus)
+
   def getDetailedStats: IO[DetailedStatsResponse] = getStats.flatMap(stats.detailedStats)
 
   def getCollectionDetails: IO[CollectionsResponse] = stats.collectionDetails
@@ -510,7 +517,7 @@ object RAGService {
         IO(logger.info(s"Migrated $migrated vectors without a collection into '$DefaultCollection'"))
       )
       restored <- service.documents.restoreReaders
-      _ <- IO.whenA(restored > 0)(IO(logger.info(s"Restored the readers of $restored documents in the document registry")))
+      _ <- IO.whenA(restored > 0)(IO(logger.info(s"Restored the readers of, or repaired after an interrupted ingest, $restored documents in the document registry")))
       _ <- warmUp(service)
     } yield service
 

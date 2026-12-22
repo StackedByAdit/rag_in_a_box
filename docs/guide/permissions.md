@@ -237,6 +237,9 @@ sets (and overwrites) these headers.
   collection **and** its `readableBy` is empty or names them or one of their groups (see
   [Limiting who can read a document](#limiting-who-can-read-a-document)). Listings and their
   totals leave other documents out, and `GET /api/v1/documents/{id}` answers `404` for them.
+- `GET /api/v1/stats` and the collection chunking configurations cover only those collections, and
+  count only the documents the user can read; the configuration of any other collection answers
+  `404`.
 - Documents can only be created in collections the user may query, and only documents they can
   read can be changed or deleted (`403` otherwise).
 - Administrative endpoints answer `403`: creating/deleting collections and changing their
@@ -338,6 +341,13 @@ Upserting a document with a different `collection` moves it: in one transaction,
 written to the new collection and removed from the old one. If the move fails, the document stays
 where it was. Upserting with a different `readableBy` re-applies the access list even when
 the content is unchanged.
+
+Until such an update is complete, the document endpoints let in only those whom both the old and
+the new version admit: readers named in both lists (an empty list names everyone in the
+collection), and during a move only administrators and access tokens without a collection
+restriction, who see its collection as `(moving)`. If an update fails, or the server stops during
+one, the document gets the access of the version that is indexed: right after the failure, or at
+the next startup. Send the document again to complete the update.
 
 ---
 

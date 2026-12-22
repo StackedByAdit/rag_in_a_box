@@ -8,8 +8,8 @@ nav_order: 14
 # WebSocket API
 {: .no_toc }
 
-Real-time server-to-client updates: ingestion progress and index statistics. The admin UI's
-dashboard uses it.
+Real-time server-to-client updates for administrators: ingestion progress and index statistics.
+The admin UI's ingestion page uses it.
 {: .fs-6 .fw-300 }
 
 ```
@@ -31,6 +31,16 @@ subject to CORS, so a handshake that carries an `Origin` header is only accepted
 server's own origin (its `Host`, or `X-Forwarded-Host` behind a reverse proxy) or an origin in
 `ALLOWED_ORIGINS`; anything else gets `403`. Clients that send no `Origin` (scripts, CLI tools)
 are unaffected.
+
+## Who receives what
+
+Every message below goes to **administrators only** (admin users, the `API_KEY`, access tokens with
+the `admin` scope, and everyone in `open` mode without an `API_KEY`): they carry source names, error
+messages and totals over every collection, which the REST API also shows to administrators only.
+
+Any other authenticated client may connect and stays connected, but receives only the ping. Whether
+a client is an administrator is decided when it connects; a change of its rights applies from its
+next connection.
 
 ## Messages
 

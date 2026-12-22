@@ -2,6 +2,7 @@ package org.llm4s.ragbox.service
 
 import cats.effect.IO
 import cats.syntax.all._
+import org.llm4s.rag.permissions.UserAuthorization
 import org.llm4s.ragbox.config.RuntimeSettings
 import org.llm4s.ragbox.model._
 import org.llm4s.ragbox.registry.DocumentRegistry
@@ -25,6 +26,19 @@ final class StatsService(pipelines: RagPipelines, documentRegistry: DocumentRegi
     } yield StatsResponse(documentCount = docCount, chunkCount = chunkCount, vectorCount = vectors, collections = collections)
 
   /**
+   * [[getStats]] limited to the documents `auth` may read in the collections `visible` admits.
+   * Every chunk has one vector, so their chunk count is the vector count.
+   */
+  def getStatsFor(visible: String => Boolean, auth: UserAuthorization): IO[StatsResponse] =
+    documentRegistry.readableCounts(auth).map { counts =>
+      val collections = counts.filter(c => visible(c.name)).sortBy(c => (c.name != RAGService.DefaultCollection, c.name))
+      val chunks = collections.map(_.chunkCount).sum
+      StatsResponse(
+        documentCount = collections.map(_.documentCount).sum, chunkCount = chunks, vectorCount = chunks, collections = collections
+      )
+    }
+
+  /**
    * The vectors llm4s stores. In permission mode llm4s refuses `RAG.stats` and counts by
    * collection, which every vector there belongs to.
    */
@@ -45,8 +59,8 @@ final class StatsService(pipelines: RagPipelines, documentRegistry: DocumentRegi
 
   /** Sync status, from the registry and `stats`. */
   def syncStatus(stats: StatsResponse): IO[SyncStatusResponse] =
-    (documentRegistry.getSyncInfo(), documentRegistry.count()).mapN { (syncInfo, docCount) =>
-      SyncStatusResponse(lastSyncTime = syncInfo.lastSyncTime, documentCount = docCount, chunkCount = stats.chunkCount)
+    documentRegistry.getSyncInfo().map { syncInfo =>
+      SyncStatusResponse(lastSyncTime = syncInfo.lastSyncTime, documentCount = stats.documentCount, chunkCount = stats.chunkCount)
     }
 
   /**

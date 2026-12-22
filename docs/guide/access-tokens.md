@@ -79,6 +79,7 @@ sub-collections** (`confluence/ENG` also allows `confluence/ENG/api`):
 - writes to any other collection, and deletes of documents in one, answer `403`
 - document and sync listings only show documents in the allowed collections; other documents
   answer `404`
+- `GET /api/v1/stats` and `GET /api/v1/sync/status` count only the allowed collections
 - queries must name a collection inside the restriction (`confluence/ENG`,
   `confluence/ENG/*`, `confluence/ENG/**`); `*` and other collections answer `403`
 - `POST /api/v1/sync` with `keepDocumentIds` only prunes documents inside the allowed

@@ -203,11 +203,11 @@ settings.
 
 | Endpoint | Method | Auth | Description |
 |----------|--------|------|-------------|
-| `/api/v1/collections/configs` | GET | any authenticated | Every collection with a custom config |
-| `/api/v1/collections/{collection}/config` | GET | any authenticated | `{collection, hasCustomConfig, config, effectiveConfig, documentCount}` |
+| `/api/v1/collections/configs` | GET | any authenticated | Config of every collection with documents that the caller may query |
+| `/api/v1/collections/{collection}/config` | GET | any authenticated (hidden collections answer `404`) | `{collection, hasCustomConfig, config, effectiveConfig, documentCount}` |
 | `/api/v1/collections/{collection}/config` | PUT | admin | Set `strategy`, `targetSize`, `maxSize`, `overlap`, `fileTypeStrategies` (all optional) |
 | `/api/v1/collections/{collection}/config` | DELETE | admin | Remove the custom config (`404` if there is none) |
-| `/api/v1/collections/{collection}/config/preview` | POST | any authenticated | Effective config for `{"filename"}` in the path's collection (changes nothing) |
+| `/api/v1/collections/{collection}/config/preview` | POST | any authenticated (hidden collections answer `404`) | Effective config for `{"filename"}` in the path's collection (changes nothing) |
 
 ```bash
 curl -X PUT http://localhost:8080/api/v1/collections/docs/config \

@@ -31,7 +31,8 @@ import scala.concurrent.duration._
  * `Origin` (non-browser clients) authenticate with a token like on any other route.
  *
  * Messages are server-to-client JSON `{"type", "payload", "timestamp"}`; client messages are
- * ignored.
+ * ignored. Every message goes to administrators only, like the endpoints that serve the same data;
+ * other clients stay connected and get the heartbeat.
  */
 object WebSocketRoutes {
 
@@ -54,19 +55,19 @@ object WebSocketRoutes {
   /**
    * Fan-out of server messages to the connected clients.
    *
-   * Each client has a bounded queue; [[broadcast]] never blocks on a slow client (it drops the
-   * message for that client instead). A client is removed when its connection closes.
+   * Each client has a bounded queue; [[broadcastToAdmins]] never blocks on a slow client (it drops
+   * the message for that client instead). A client is removed when its connection closes.
    */
-  final class BroadcastHub private (subscribers: Ref[IO, Map[Unique.Token, Queue[IO, WebSocketFrame]]]) {
+  final class BroadcastHub private (subscribers: Ref[IO, Map[Unique.Token, Subscriber]]) {
 
-    def broadcast(message: WSMessage): IO[Unit] = {
+    def broadcastToAdmins(message: WSMessage): IO[Unit] = {
       val frame = WebSocketFrame.Text(message.asJson.noSpaces)
-      subscribers.get.flatMap(_.values.toList.traverse_(_.tryOffer(frame).void))
+      subscribers.get.flatMap(_.values.filter(_.isAdmin).toList.traverse_(_.queue.tryOffer(frame).void))
     }
 
-    /** Register a client queue; returns the key to [[unsubscribe]] it with. */
-    def subscribe(queue: Queue[IO, WebSocketFrame]): IO[Unique.Token] =
-      IO.unique.flatTap(token => subscribers.update(_ + (token -> queue)))
+    /** Register a client's queue; returns the key to [[unsubscribe]] it with. */
+    def subscribe(queue: Queue[IO, WebSocketFrame], isAdmin: Boolean): IO[Unique.Token] =
+      IO.unique.flatTap(token => subscribers.update(_ + (token -> Subscriber(queue, isAdmin))))
 
     def unsubscribe(token: Unique.Token): IO[Unit] =
       subscribers.update(_ - token)
@@ -74,9 +75,12 @@ object WebSocketRoutes {
     def subscriberCount: IO[Int] = subscribers.get.map(_.size)
   }
 
+  /** A connected client; `isAdmin` is as of its handshake. */
+  private final case class Subscriber(queue: Queue[IO, WebSocketFrame], isAdmin: Boolean)
+
   object BroadcastHub {
     def create: IO[BroadcastHub] =
-      Ref.of[IO, Map[Unique.Token, Queue[IO, WebSocketFrame]]](Map.empty).map(new BroadcastHub(_))
+      Ref.of[IO, Map[Unique.Token, Subscriber]](Map.empty).map(new BroadcastHub(_))
   }
 
   /**
@@ -115,10 +119,10 @@ object WebSocketRoutes {
     case authed @ GET -> Root / "ws" as _ if !originAllowed(authed.req, cors) =>
       Authz.forbidden("WebSocket origin not allowed")
 
-    case GET -> Root / "ws" as _ =>
+    case GET -> Root / "ws" as principal =>
       for {
         clientQueue <- Queue.bounded[IO, WebSocketFrame](ClientBufferSize)
-        token <- hub.subscribe(clientQueue)
+        token <- hub.subscribe(clientQueue, principal.isAdmin)
 
         // Heartbeat + broadcast messages; leaving the hub however the stream ends
         sendStream = Stream

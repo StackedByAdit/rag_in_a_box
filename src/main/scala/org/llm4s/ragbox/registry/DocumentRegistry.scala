@@ -3,6 +3,7 @@ package org.llm4s.ragbox.registry
 import cats.effect.IO
 import cats.syntax.all._
 import org.llm4s.rag.permissions.UserAuthorization
+import org.llm4s.ragbox.model.CollectionStats
 
 import java.time.Instant
 
@@ -14,12 +15,14 @@ import java.time.Instant
  *                    `DocumentIngestion.IncompleteHash` while an update is unfinished
  * @param chunkCount Number of chunks created from the document
  * @param metadata Document metadata
- * @param collection Optional collection name for grouping documents
+ * @param collection Optional collection name for grouping documents;
+ *                   `DocumentIngestion.MovingCollection` while a move is unfinished
  * @param indexedAt When the document was first indexed
  * @param updatedAt When the document was last updated
  * @param readableBy Principal ids (llm4s `PrincipalId.value`) the document's vectors were
  *                   restricted to when ingested in permission mode; empty means "inherit from
- *                   the collection". Decides who may see and change the document (see
+ *                   the collection", and only 0 (no principal's id) nobody but administrators, while
+ *                   an update is unfinished. Decides who may see and change the document (see
  *                   [[readableTo]]), and part of the upsert change check, so an
  *                   access-list-only change is re-applied.
  * @param sourceId The configured ingestion source that owns the document, if any. A source's
@@ -182,6 +185,17 @@ trait DocumentRegistry {
     listCollections().flatMap { collections =>
       collections.toList.traverse(c => countByCollection(c).map(c -> _)).map(_.toMap)
     }
+
+  /**
+   * For every collection with documents ("default" for documents with none), how many of them
+   * `auth` may read ([[DocumentEntry.readableTo]]) and those documents' chunks. Zeros when it may
+   * read none. The default reads [[listEntries]]; database registries override it with a query.
+   */
+  def readableCounts(auth: UserAuthorization): IO[Seq[CollectionStats]] =
+    listEntries().map(_.groupBy(_.collection.getOrElse("default")).toSeq.map { case (name, entries) =>
+      val readable = entries.filter(_.readableTo(auth))
+      CollectionStats(name, readable.size, readable.map(_.chunkCount).sum)
+    })
 
   /**
    * Clear all document entries.

@@ -204,6 +204,8 @@ curl -H "Authorization: Bearer $RAGBOX_TOKEN" "http://localhost:8080/api/v1/sync
 }
 ```
 
+For an access token restricted to collections the counts cover only those collections.
+
 ---
 
 ## Mark Sync Complete / Prune {#prune}
