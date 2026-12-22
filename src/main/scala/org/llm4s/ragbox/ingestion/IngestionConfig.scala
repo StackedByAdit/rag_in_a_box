@@ -84,7 +84,7 @@ final case class DatabaseSourceConfig(
  * @param name Source name
  * @param seedUrls Starting URLs to crawl from
  * @param maxDepth Maximum link depth to follow (0 = seed URLs only)
- * @param maxPages Maximum total pages to crawl
+ * @param maxPages Maximum total pages to crawl, skipped and failed ones included. A crawl that reaches it removes nothing
  * @param followPatterns URL patterns to follow (glob syntax with * wildcards)
  * @param excludePatterns URL patterns to exclude
  * @param respectRobotsTxt Whether to respect robots.txt directives

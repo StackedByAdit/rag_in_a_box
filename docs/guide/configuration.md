@@ -658,6 +658,14 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
   document. When a directory, web or S3 source no longer lists a document, that source's next
   run removes it. Other sources' documents, and documents uploaded through the API, are never
   removed. URL and database sources add and update documents but never remove them.
+- **A web source removes nothing when its crawl reaches `max-pages`.** Pages beyond the limit may
+  still exist, so the run logs a warning and keeps every indexed page. Every page requested counts
+  towards the limit, including those that are skipped (`robots.txt`, content type, a redirect to
+  a page already crawled) or fail. To have removed pages cleaned up, set `max-pages` above the
+  size of the site. A crawl with a failed page also removes nothing.
+- **`max-depth` limits what a web source covers.** A page that can no longer be reached within
+  `max-depth` links of a seed URL is treated as no longer listed, and removed, even if it still
+  exists.
 - **Database sources read their query in batches** of 500 rows, in one transaction that stays open
   until the last row is ingested. If the source database sets
   `idle_in_transaction_session_timeout`, allow for the time it takes to embed a batch. A query

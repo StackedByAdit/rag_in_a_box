@@ -6,7 +6,7 @@ import cats.effect.{Deferred, IO}
 import cats.effect.unsafe.implicits.global
 import org.http4s._
 import org.http4s.implicits._
-import org.llm4s.rag.loader.{DocumentLoader, LoadResult, SourceBackedLoader}
+import org.llm4s.rag.loader.{DocumentLoader, LoadResult, SourceBackedLoader, WebCrawlerLoader}
 import org.llm4s.rag.loader.s3.S3DocumentSource
 import org.llm4s.ragbox.model.DocumentUpsertResponse
 import org.llm4s.ragbox.routes.IngestionRoutes
@@ -15,6 +15,8 @@ import org.llm4s.security.Secret
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
 import java.nio.file.Files
 import scala.concurrent.duration._
 
@@ -208,5 +210,70 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
     (result.documentsUnchanged, result.documentsDeleted) shouldBe (1, 1)
     deleted shouldBe Seq("gone")
     closed shouldBe true
+  }
+
+  /** The paths removed by a crawl, limited to `maxPages`, of a four-page site when `/gone` and `/c` are indexed. */
+  private def removedByCrawl(maxPages: Int): Seq[String] = {
+    val pages = Map(
+      "/" -> ("text/html", """<p>home</p><a href="/a">a</a><a href="/b">b</a><a href="/c">c</a>"""),
+      "/a" -> ("text/plain", "not a page the crawler takes: skipped"),
+      "/b" -> ("text/html", "<p>page b</p>"),
+      "/c" -> ("text/html", "<p>page c</p>")
+    )
+    val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/", exchange => {
+      pages.get(exchange.getRequestURI.getPath) match {
+        case Some((contentType, body)) =>
+          exchange.getResponseHeaders.add("Content-Type", contentType)
+          exchange.sendResponseHeaders(200, body.length.toLong)
+          exchange.getResponseBody.write(body.getBytes("UTF-8"))
+        case None => exchange.sendResponseHeaders(404, -1)
+      }
+      exchange.close()
+    })
+    server.start()
+    try {
+      val site = s"http://127.0.0.1:${server.getAddress.getPort}"
+      @volatile var deleted = Seq.empty[String]
+      val service = new MockRAGService() {
+        override def upsertSourceDocument(
+          sourceId: String,
+          documentId: String,
+          content: String,
+          metadata: Map[String, String]
+        ): IO[DocumentUpsertResponse] = IO.pure(DocumentUpsertResponse(documentId, 1, "created", "ok"))
+        override def listSourceDocumentIds(sourceId: String): IO[Seq[String]] = IO.pure(Seq(s"$site/gone", s"$site/c"))
+        override def deleteDocument(documentId: String): IO[Unit] = IO { deleted = deleted :+ documentId }
+      }
+      val config = IngestionConfig(
+        enabled = true,
+        sources = Seq(WebCrawlerSourceConfig(name = "web", seedUrls = Seq(s"$site/"), maxPages = maxPages, delayMs = 0)),
+        policy = IngestionPolicyConfig(url = UrlPolicyConfig(allowPrivateNetworks = true))
+      )
+      val result = IngestionService(service, config).runAll().unsafeRunSync().head
+      result.error shouldBe None
+      result.documentsFailed shouldBe 0
+      result.documentsDeleted shouldBe deleted.size
+      deleted.map(_.stripPrefix(site))
+    } finally server.stop(0)
+  }
+
+  "A web source sync" should "remove nothing when the crawl reaches max-pages" in {
+    // Stops before /c, which is still there; the skipped /a counts towards the limit
+    removedByCrawl(maxPages = 3) shouldBe empty
+    // The whole site, but nothing says there was no more
+    removedByCrawl(maxPages = 4) shouldBe empty
+  }
+
+  it should "remove pages no longer on the site when the crawl ends below max-pages" in {
+    removedByCrawl(maxPages = 5) shouldBe Seq("/gone")
+  }
+
+  it should "not let the crawler's queue fill up before max-pages is reached" in {
+    val web = WebCrawlerSourceConfig(name = "web", seedUrls = Seq("https://example.com"), maxPages = 20000)
+    IngestionService(new MockRAGService(), IngestionConfig()).crawler(web, web.seedUrls) match {
+      case crawler: WebCrawlerLoader => crawler.config.maxQueueSize should be >= crawler.config.maxPages
+      case other => fail(s"Unexpected loader: $other")
+    }
   }
 }

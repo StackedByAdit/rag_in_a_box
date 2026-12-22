@@ -212,7 +212,9 @@ class IngestionService(
         case db: DatabaseSourceConfig =>
           runDatabaseIngestion(db, startTime)
         case web: WebCrawlerSourceConfig =>
-          webLoader(web).flatMap(syncSource(web.name, web.name, "web", _, removeUnlisted = true, startTime))
+          webLoader(web).flatMap(
+            syncSource(web.name, web.name, "web", _, removeUnlisted = true, startTime, maxResults = Some(web.maxPages))
+          )
         case s3: S3SourceConfig =>
           syncSource(s3.name, s3.name, "s3", IngestionService.s3Loader(s3), removeUnlisted = true, startTime)
       }
@@ -308,7 +310,7 @@ class IngestionService(
     case other => other
   }
 
-  private def crawler(config: WebCrawlerSourceConfig, seedUrls: Seq[String]): DocumentLoader =
+  private[ingestion] def crawler(config: WebCrawlerSourceConfig, seedUrls: Seq[String]): DocumentLoader =
     WebCrawlerLoader(
       seedUrls = seedUrls,
       config = CrawlerConfig(
@@ -319,6 +321,8 @@ class IngestionService(
         respectRobotsTxt = config.respectRobotsTxt,
         delay = config.delayMs.millis,
         timeout = config.timeoutMs.millis,
+        // A full queue silently drops links. At this size it holds enough pages to reach maxPages, which syncSource detects
+        maxQueueSize = config.maxPages,
         sameDomainOnly = config.sameDomainOnly,
         urlPolicy = urlPolicy
       ),
@@ -387,10 +391,12 @@ class IngestionService(
    *
    * Like `RAG.sync`, removal never deletes what could still exist: a listing failure fails the
    * run and removes nothing; a document listed but unreadable keeps its indexed version; and a
-   * read failure that does not name its document skips removal for the run.
+   * read failure that does not name its document, or a loader that may have stopped at its limit,
+   * skips removal for the run.
    *
    * @param sourceId the owner recorded for the documents; removal only considers its documents
    * @param loader   read once, then closed (an S3 loader holds a client)
+   * @param maxResults how many results of any kind, skipped pages included, the loader stops after without saying so
    */
   private[ingestion] def syncSource(
     sourceId: String,
@@ -398,13 +404,15 @@ class IngestionService(
     sourceType: String,
     loader: DocumentLoader,
     removeUnlisted: Boolean,
-    startTime: Instant
+    startTime: Instant,
+    maxResults: Option[Int] = None
   ): IO[IngestionResult] =
     (for {
       results <- IO.blocking(loader.load())
+      resultCount <- IO.ref(0)
       state <- {
         def loop(state: SyncState): IO[SyncState] =
-          IO.blocking(Option.when(results.hasNext)(results.next())).flatMap {
+          IO.blocking(Option.when(results.hasNext)(results.next())).flatTap(_.traverse_(_ => resultCount.update(_ + 1))).flatMap {
             case None => IO.pure(state)
             case Some(LoadResult.Success(doc)) if doc.content.trim.isEmpty => loop(state)
             case Some(LoadResult.Success(doc)) =>
@@ -422,8 +430,14 @@ class IngestionService(
           }
         loop(SyncState())
       }
+      count <- resultCount.get
       deleted <-
         if (!removeUnlisted) IO.pure(0)
+        else if (maxResults.exists(count >= _))
+          IO(logger.warn(
+            s"$sourceName: not removing unlisted documents: the crawl reached its limit of ${maxResults.mkString} pages " +
+              "(max-pages), so any unlisted document could be a page beyond it"
+          )).as(0)
         else if (state.unnamedFailures > 0)
           IO(logger.warn(
             s"$sourceName: not removing unlisted documents: ${state.unnamedFailures} read failure(s) " +
