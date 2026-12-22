@@ -6,6 +6,7 @@ import io.circe.generic.semiauto._
 import io.circe.parser._
 import io.circe.syntax._
 import org.llm4s.ragbox.config.{AuthConfig, AuthMode, PasswordPolicy}
+import org.llm4s.ragbox.db.ConnectionPool
 import org.typelevel.log4cats.Logger
 import org.typelevel.log4cats.slf4j.Slf4jLogger
 
@@ -27,7 +28,8 @@ final case class JwtPayload(
   exp: Long,           // Expiration timestamp
   iat: Long,           // Issued at timestamp
   iss: String,         // Issuer (AuthConfig.jwtIssuer)
-  aud: String          // Audience (AuthConfig.jwtAudience)
+  aud: String,         // Audience (AuthConfig.jwtAudience)
+  pwdVersion: Option[Long] = None // User.passwordVersion at login; missing in tokens of earlier versions
 )
 
 object JwtPayload {
@@ -49,7 +51,25 @@ object AuthResult {
  */
 sealed trait TokenValidationResult
 object TokenValidationResult {
-  final case class Valid(userId: Int, username: String, role: UserRole) extends TokenValidationResult
+  final case class Valid(
+    userId: Int,
+    username: String,
+    role: UserRole,
+    issuedAt: Long,
+    passwordVersion: Option[Long]
+  ) extends TokenValidationResult {
+
+    /**
+     * Whether the token was issued for `user`'s current password. A token without a password
+     * version (from an earlier version of ragbox, which may still run during a rolling deploy) is
+     * compared by its issue time, in whole seconds, instead.
+     */
+    def isForCurrentPassword(user: User): Boolean = passwordVersion match {
+      case Some(version) => version == user.passwordVersion
+      case None => user.passwordChangedAt.forall(issuedAt >= _.getEpochSecond)
+    }
+  }
+
   final case class Invalid(message: String) extends TokenValidationResult
   case object Expired extends TokenValidationResult
 }
@@ -95,8 +115,9 @@ class AuthService(
       ).flatMap { adminPassword =>
         userRegistry.count().flatMap {
           case 0 =>
-            hash(adminPassword).flatMap(userRegistry.create(adminUsername, _, UserRole.Admin)).flatMap { user =>
-              logger.info(s"Created admin user '${user.username}' (password from ADMIN_PASSWORD)")
+            hash(adminPassword).flatMap(createUnlessExists(adminUsername, _, UserRole.Admin)).flatMap {
+              case Some(_) => logger.info(s"Created admin user '$adminUsername' (password from ADMIN_PASSWORD)")
+              case None => logger.info(s"Admin user '$adminUsername' was just created by another server")
             }
           case _ =>
             userRegistry.getByUsername(adminUsername).flatMap {
@@ -104,11 +125,13 @@ class AuthService(
                 verify(AuthService.LegacyDefaultPassword, user.passwordHash).flatMap {
                   case false => IO.unit
                   case true =>
-                    hash(adminPassword).flatMap(userRegistry.updatePassword(user.id, _)) *>
-                      logger.warn(
+                    // Unless another server starting at the same time has just done it
+                    hash(adminPassword).flatMap(userRegistry.updatePassword(user.id, _, Some(user.passwordHash))).flatMap(
+                      IO.whenA(_)(logger.warn(
                         s"User '$adminUsername' still had the old default password 'admin'; " +
                           "it has been reset to ADMIN_PASSWORD"
-                      )
+                      ))
+                    )
                 }
               case None => IO.unit
             }
@@ -127,7 +150,7 @@ class AuthService(
           case true =>
             val upgrade =
               if (PasswordHashing.needsRehash(user.passwordHash, iterations))
-                hash(password).flatMap(userRegistry.updatePassword(user.id, _)).void
+                hash(password).flatMap(userRegistry.upgradePasswordHash(user.id, user.passwordHash, _)).void
                   .handleErrorWith(e => logger.warn(s"Could not upgrade the password hash of '${user.username}': ${e.getMessage}"))
               else IO.unit
             upgrade.as(AuthResult.Success(user, generateToken(user)))
@@ -184,7 +207,9 @@ class AuthService(
             TokenValidationResult.Valid(
               userId = payload.sub.toInt,
               username = payload.username,
-              role = UserRole.fromString(payload.role)
+              role = UserRole.fromString(payload.role),
+              issuedAt = payload.iat,
+              passwordVersion = payload.pwdVersion
             )
           }
         case Left(_) =>
@@ -207,12 +232,19 @@ class AuthService(
         case Right(_) =>
           userRegistry.exists(username).flatMap {
             case true => IO.pure(Left("Username already exists"))
-            case false => hash(password).flatMap(userRegistry.create(username, _, role)).map(Right(_))
+            case false =>
+              hash(password).flatMap(createUnlessExists(username, _, role)).map(_.toRight("Username already exists"))
           }
       }
 
+  /** Create a user; `None` if the username is taken, also when another request or server just took it. */
+  private def createUnlessExists(username: String, passwordHash: String, role: UserRole): IO[Option[User]] =
+    userRegistry.create(username, passwordHash, role).map(Option(_)).recover {
+      case e if ConnectionPool.isUniqueViolation(e) => None
+    }
+
   /**
-   * Change user password.
+   * Change user password. All the user's JWTs stop working, the one used for this request included.
    */
   def changePassword(userId: Int, oldPassword: String, newPassword: String): IO[Either[String, Unit]] =
     userRegistry.getById(userId).flatMap {
@@ -222,7 +254,10 @@ class AuthService(
           case true =>
             policy.check(newPassword) match {
               case Left(error) => IO.pure(Left(error))
-              case Right(_) => hash(newPassword).flatMap(userRegistry.updatePassword(userId, _)).as(Right(()))
+              case Right(_) =>
+                // Not if the password was changed or reset since it was checked
+                hash(newPassword).flatMap(userRegistry.updatePassword(userId, _, Some(user.passwordHash)))
+                  .map(Either.cond(_, (), "Invalid current password"))
             }
         }
       case None =>
@@ -230,7 +265,7 @@ class AuthService(
     }
 
   /**
-   * Reset user password (admin only).
+   * Reset user password (admin only). All the user's JWTs stop working.
    */
   def resetPassword(userId: Int, newPassword: String): IO[Either[String, Unit]] =
     policy.check(newPassword) match {
@@ -254,7 +289,8 @@ class AuthService(
       exp = now + authConfig.jwtExpiration,
       iat = now,
       iss = authConfig.jwtIssuer,
-      aud = authConfig.jwtAudience
+      aud = authConfig.jwtAudience,
+      pwdVersion = Some(user.passwordVersion)
     )
 
     val headerB64 = base64Encoder.encodeToString(jwtHeader.getBytes(StandardCharsets.UTF_8))

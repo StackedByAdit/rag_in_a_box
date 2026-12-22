@@ -237,7 +237,10 @@ paths:
     put:
       tags: [Auth]
       summary: Change your own password
-      description: "Auth: authenticated; only password-login users (basic mode) have a password."
+      description: |
+        Auth: authenticated; only password-login users (basic mode) have a password. All the
+        user's JWTs stop working, including the one used for this request: log in again.
+        Access tokens (`rat_...`) are not affected.
       requestBody:
         required: true
         content:
@@ -296,7 +299,7 @@ paths:
     delete:
       tags: [Auth]
       summary: Delete a user
-      description: "Auth: admin. The user's JWTs stop working immediately."
+      description: "Auth: admin. The user's JWTs stop working immediately. 409 for the last administrator, who cannot be deleted."
       parameters:
         - $ref: '#/components/parameters/UserId'
       responses:
@@ -308,12 +311,14 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/users/{id}/password:
     put:
       tags: [Auth]
       summary: Reset a user's password
-      description: "Auth: admin."
+      description: "Auth: admin. The user's JWTs stop working immediately; access tokens (`rat_...`) are not affected."
       parameters:
         - $ref: '#/components/parameters/UserId'
       requestBody:

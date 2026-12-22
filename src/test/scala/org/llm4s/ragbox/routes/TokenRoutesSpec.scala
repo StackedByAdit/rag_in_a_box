@@ -45,7 +45,7 @@ class TokenRoutesSpec extends AnyFlatSpec with Matchers {
     override def getById(id: Int) = IO.pure(users.values.find(_.id == id))
     override def list() = IO.pure(users.values.toSeq)
     override def delete(id: Int) = IO.pure(false)
-    override def updatePassword(id: Int, passwordHash: String) = IO.pure(false)
+    override def updatePassword(id: Int, passwordHash: String, expectedHash: Option[String]) = IO.pure(false)
     override def close() = IO.unit
   }
 

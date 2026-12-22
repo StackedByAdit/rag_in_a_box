@@ -191,7 +191,8 @@ export JWT_SECRET=$(openssl rand -base64 32)
 ```
 
 On first start (no users yet) an `admin` user (`ADMIN_USERNAME`) is created with
-`ADMIN_PASSWORD`. No account is ever created with a default password, and none is created in
+`ADMIN_PASSWORD`. When several replicas start together, one of them creates it; give them all the
+same `ADMIN_USERNAME` and `ADMIN_PASSWORD`. No account is ever created with a default password, and none is created in
 open or oauth mode. Basic mode refuses to start unless `ADMIN_PASSWORD` is set, is at least
 `PASSWORD_MIN_LENGTH` (12) characters, and is not `admin` or a template placeholder
 (`CHANGE_ME`, `REPLACE-ME`, ...); `JWT_SECRET` must be 32+ characters and not a placeholder.
@@ -246,6 +247,11 @@ curl -X PUT "http://localhost:8080/api/v1/auth/password" \
   -d '{"currentPassword": "old-password", "newPassword": "new-secure-password"}'
 ```
 
+Changing a password, or an administrator resetting it, invalidates every JWT the user had, on all
+devices and including the one that made the change: log in again with the new password. `rat_`
+[access tokens](access-tokens.md) are separate credentials and are not affected; revoke them
+separately if they may have leaked too.
+
 ### User Management (administrators)
 
 ```bash
@@ -266,18 +272,24 @@ curl -X PUT "http://localhost:8080/api/v1/users/2/password" \
 curl -X DELETE "http://localhost:8080/api/v1/users/2" -H "Authorization: Bearer admin-jwt-token"
 ```
 
-Non-administrators get `403 Forbidden`.
+Non-administrators get `403 Forbidden`. The last administrator cannot be deleted (`409 Conflict`).
 
 ### JWT Details
 
 JWTs are HS256-signed with `JWT_SECRET` and contain `sub` (user id), `username`, `role`, `iat`,
-`exp`, `iss` (`JWT_ISSUER`, default `rag-in-a-box`) and `aud` (`JWT_AUDIENCE`, default
-`rag-in-a-box`). A token is accepted only if its header names `HS256`, its signature matches
+`exp`, `pwdVersion` (which of the user's passwords it was issued for), `iss` (`JWT_ISSUER`, default
+`rag-in-a-box`) and `aud` (`JWT_AUDIENCE`, default `rag-in-a-box`). A token is accepted only if its header names `HS256`, its signature matches
 (compared in constant time), it has not expired and its `iss` and `aud` match. Give deployments
 that share a `JWT_SECRET` different audiences so their tokens are not interchangeable.
 
 On every request the user is re-loaded, so a deleted user's token stops working and a demoted
-administrator loses administrator rights immediately.
+administrator loses administrator rights immediately. A token whose `pwdVersion` is not that of the
+user's current password is rejected.
+
+Tokens from versions without `pwdVersion` keep working after an upgrade until the user's next
+password change; after one, such a token is accepted only if it was issued since. During a rolling
+upgrade, change passwords once every server runs the new version: a server of the previous version
+does not invalidate tokens, neither when it changes a password nor when it is sent an old token.
 
 Tokens issued before `iss`/`aud` were added are rejected: users log in again after upgrading.
 
@@ -342,6 +354,10 @@ No credential was sent. Add `Authorization: Bearer <token>` or `X-API-Key`.
 
 The bearer value is not the API key, a valid access token, or (basic mode) a valid JWT. JWTs are
 not accepted outside basic mode.
+
+### `401 Password changed`
+
+The user's password was changed or reset after this JWT was issued. Log in again.
 
 ### `401 Token expired`
 

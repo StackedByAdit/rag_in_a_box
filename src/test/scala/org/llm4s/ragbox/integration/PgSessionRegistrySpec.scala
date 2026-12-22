@@ -82,7 +82,7 @@ class PgSessionRegistrySpec
       withPool { pool =>
         for
           _ <- migratedSchema(pool)
-          registry <- PgSessionRegistry.create(pool)
+          registry <- PgSessionRegistry.create(pool, 300)
           _ <- registry.createSession(session("s-comma", List("x,admins", "users")))
           _ <- registry.createSession(session("s-empty", Nil))
           loaded <- registry.getSession("s-comma")
@@ -141,7 +141,7 @@ class PgSessionRegistrySpec
           _ <- Migrations.migrate(pool)
           // Running the migrations again must be harmless
           _ <- Migrations.migrate(pool)
-          registry <- PgSessionRegistry.create(pool)
+          registry <- PgSessionRegistry.create(pool, 300)
           l1 <- registry.getSession("legacy-1")
           l2 <- registry.getSession("legacy-2")
           l3 <- registry.getSession("legacy-3")
@@ -170,7 +170,7 @@ class PgSessionRegistrySpec
         )
         for
           _ <- migratedSchema(pool)
-          registry <- PgSessionRegistry.create(pool)
+          registry <- PgSessionRegistry.create(pool, 300)
           _ <- registry.storeAuthState(state)
           first <- registry.getAndRemoveAuthState("st-1")
           second <- registry.getAndRemoveAuthState("st-1")
@@ -181,13 +181,41 @@ class PgSessionRegistrySpec
     }
   }
 
+  "PgSessionRegistry.cleanupExpired" should {
+
+    "keep login states for the configured time" in {
+      def state(name: String, ageSeconds: Long) = AuthorizationState(
+        state = name,
+        codeVerifier = "verifier",
+        redirectAfterLogin = None,
+        createdAt = System.currentTimeMillis() - ageSeconds * 1000,
+        nonce = "nonce",
+        browserBindingHash = "hash"
+      )
+      withPool { pool =>
+        for
+          _ <- migratedSchema(pool)
+          registry <- PgSessionRegistry.create(pool, stateTtlSeconds = 900)
+          _ <- registry.storeAuthState(state("valid", ageSeconds = 600))
+          _ <- registry.storeAuthState(state("expired", ageSeconds = 1000))
+          removed <- registry.cleanupExpired()
+          valid <- registry.getAndRemoveAuthState("valid")
+          expired <- registry.getAndRemoveAuthState("expired")
+        yield
+          removed shouldBe 1
+          valid.map(_.state) shouldBe Some("valid")
+          expired shouldBe None
+      }
+    }
+  }
+
   "SessionRegistry.create" should {
 
     "build a PostgreSQL registry when storage is postgres" in {
       withPool { pool =>
         for
           _ <- migratedSchema(pool)
-          registry <- SessionRegistry.create(OAuthSessionStorage.Postgres, Some(pool))
+          registry <- SessionRegistry.create(OAuthSessionStorage.Postgres, Some(pool), 300)
           _ <- registry.createSession(session("factory", List("g")))
           loaded <- registry.getSession("factory")
         yield

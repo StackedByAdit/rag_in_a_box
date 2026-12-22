@@ -21,6 +21,7 @@ import java.sql.{ResultSet, Timestamp}
  */
 class PgSessionRegistry private (
     pool: HikariDataSource,
+    stateTtlSeconds: Int,
     logger: Logger[IO]
 ) extends SessionRegistry[IO]:
 
@@ -44,8 +45,7 @@ class PgSessionRegistry private (
         stmt.setString(2, state.codeVerifier)
         stmt.setString(3, state.redirectAfterLogin.orNull)
         stmt.setTimestamp(4, new Timestamp(state.createdAt))
-        // Default 5 minute expiry for auth states
-        stmt.setTimestamp(5, new Timestamp(state.createdAt + 300000))
+        stmt.setTimestamp(5, new Timestamp(state.createdAt + stateTtlSeconds * 1000L))
         stmt.setString(6, state.nonce)
         stmt.setString(7, state.browserBindingHash)
         stmt.executeUpdate()
@@ -183,9 +183,11 @@ class PgSessionRegistry private (
 object PgSessionRegistry:
   /**
    * Create a PostgreSQL session registry.
+   *
+   * @param stateTtlSeconds lifetime of a login state (`OAuthConfig.stateTtl`)
    */
-  def create(pool: HikariDataSource): IO[PgSessionRegistry] =
+  def create(pool: HikariDataSource, stateTtlSeconds: Int): IO[PgSessionRegistry] =
     for
       logger <- Slf4jLogger.create[IO]
       _ <- logger.info("Created PostgreSQL session registry")
-    yield new PgSessionRegistry(pool, logger)
+    yield new PgSessionRegistry(pool, stateTtlSeconds, logger)

@@ -157,7 +157,7 @@ class OAuthIntegrationSpec
             validator <- OidcTokenValidatorImpl.create(providerConfig)
             principalStore = MockPrincipalStore()
             claimMapper <- ClaimMapperImpl.create(principalStore)
-            sessionRegistry <- InMemorySessionRegistry.create
+            sessionRegistry <- InMemorySessionRegistry.create(300)
 
             // Validate token and create session
             idToken = tokenResponse.idToken.getOrElse(fail("No ID token in response"))
@@ -274,7 +274,7 @@ class OAuthIntegrationSpec
             validator <- OidcTokenValidatorImpl.create(providerConfig)
             principalStore = MockPrincipalStore()
             claimMapper <- ClaimMapperImpl.create(principalStore)
-            sessionRegistry <- InMemorySessionRegistry.create
+            sessionRegistry <- InMemorySessionRegistry.create(300)
 
             // Create session
             idToken = tokenResponse.idToken.getOrElse(fail("No ID token in response"))
@@ -373,7 +373,7 @@ class OAuthIntegrationSpec
 
             validator <- OidcTokenValidatorImpl.create(providerConfig)
             claimMapper <- ClaimMapperImpl.create(MockPrincipalStore())
-            sessionRegistry <- InMemorySessionRegistry.create
+            sessionRegistry <- InMemorySessionRegistry.create(300)
             oidcService <- OidcServiceImpl.create(oauthConfig, httpClient, validator, sessionRegistry, claimMapper)
             routes = OAuthRoutes(oidcService, sessionConfig).routes.orNotFound
 

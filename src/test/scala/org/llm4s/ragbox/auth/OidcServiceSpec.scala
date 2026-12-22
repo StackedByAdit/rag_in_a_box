@@ -2,7 +2,7 @@ package org.llm4s.ragbox.auth
 
 import cats.effect.IO
 import cats.effect.testing.scalatest.AsyncIOSpec
-import org.llm4s.ragbox.testkit.{MockOidcServer, MockPrincipalStore}
+import org.llm4s.ragbox.testkit.{LogCapture, MockOidcServer, MockPrincipalStore}
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AsyncWordSpec
 
@@ -40,7 +40,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
         )
 
         for
-          sessionRegistry <- InMemorySessionRegistry.create
+          sessionRegistry <- InMemorySessionRegistry.create(300)
           tokenValidator <- OidcTokenValidatorImpl.create(providerConfig)
           principalStore = MockPrincipalStore()
           claimMapper <- ClaimMapperImpl.create(principalStore)
@@ -87,7 +87,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
         )
 
         for
-          sessionRegistry <- InMemorySessionRegistry.create
+          sessionRegistry <- InMemorySessionRegistry.create(300)
           tokenValidator <- OidcTokenValidatorImpl.create(providerConfig)
           principalStore = MockPrincipalStore()
           claimMapper <- ClaimMapperImpl.create(principalStore)
@@ -220,11 +220,29 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
     }
   }
 
+  "OidcService.handleCallback" should {
+
+    "log a warning for an unknown state, without the full state" in {
+      withService { (_, service, _, _) =>
+        LogCapture.of(classOf[OidcServiceImpl]).use { logs =>
+          val state = "unknown-state-0123456789"
+          for
+            result <- service.handleCallback("code", state, "binding")
+            messages <- logs.messages
+          yield
+            result shouldBe Left(OidcError.InvalidState("State not found or already used"))
+            messages should contain("Invalid or expired state: unknown-...")
+            messages.filter(_.contains(state)) shouldBe empty
+        }
+      }
+    }
+  }
+
   "OidcService.validateSession" should {
 
     "return session data for valid session" in {
       for
-        sessionRegistry <- InMemorySessionRegistry.create
+        sessionRegistry <- InMemorySessionRegistry.create(300)
         sessionData = OAuthSessionData(
           sessionId = "valid-session-123",
           userId = "user@example.com",
@@ -245,7 +263,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
 
     "return None for expired session" in {
       for
-        sessionRegistry <- InMemorySessionRegistry.create
+        sessionRegistry <- InMemorySessionRegistry.create(300)
         expiredSession = OAuthSessionData(
           sessionId = "expired-session",
           userId = "user@example.com",
@@ -266,7 +284,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
 
     "return None for non-existent session" in {
       for
-        sessionRegistry <- InMemorySessionRegistry.create
+        sessionRegistry <- InMemorySessionRegistry.create(300)
         result <- sessionRegistry.getSession("non-existent-session")
       yield
         result shouldBe None
@@ -277,7 +295,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
 
     "delete session from registry" in {
       for
-        sessionRegistry <- InMemorySessionRegistry.create
+        sessionRegistry <- InMemorySessionRegistry.create(300)
         sessionData = OAuthSessionData(
           sessionId = "session-to-logout",
           userId = "user@example.com",
@@ -302,7 +320,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
 
     "store and retrieve auth state" in {
       for
-        sessionRegistry <- InMemorySessionRegistry.create
+        sessionRegistry <- InMemorySessionRegistry.create(300)
         authState = AuthorizationState(
           state = "test-state-123",
           codeVerifier = "test-verifier",
@@ -324,10 +342,33 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
 
     "return None for non-existent auth state" in {
       for
-        sessionRegistry <- InMemorySessionRegistry.create
+        sessionRegistry <- InMemorySessionRegistry.create(300)
         result <- sessionRegistry.getAndRemoveAuthState("non-existent-state")
       yield
         result shouldBe None
+    }
+  }
+
+  "InMemorySessionRegistry.cleanupExpired" should {
+
+    "keep login states for the configured time" in {
+      def state(name: String, ageSeconds: Long) = AuthorizationState(
+        state = name,
+        codeVerifier = "test-verifier",
+        redirectAfterLogin = None,
+        createdAt = System.currentTimeMillis() - ageSeconds * 1000,
+        nonce = "test-nonce",
+        browserBindingHash = "test-binding-hash"
+      )
+      for
+        registry <- InMemorySessionRegistry.create(stateTtlSeconds = 900)
+        _ <- registry.storeAuthState(state("valid", ageSeconds = 600))
+        _ <- registry.storeAuthState(state("expired", ageSeconds = 1000))
+        removed <- registry.cleanupExpired()
+        left <- registry.getStoredStates
+      yield
+        removed shouldBe 1
+        left.keySet shouldBe Set("valid")
     }
   }
 
@@ -372,7 +413,7 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
       val oauthConfig = OAuthConfig(provider = providerConfig)
       val principals = MockPrincipalStore()
       for
-        registry <- InMemorySessionRegistry.create
+        registry <- InMemorySessionRegistry.create(300)
         validator <- OidcTokenValidatorImpl.create(providerConfig)
         mapper <- ClaimMapperImpl.create(principals)
         service <- OidcServiceImpl.create(oauthConfig, client, validator, registry, mapper)

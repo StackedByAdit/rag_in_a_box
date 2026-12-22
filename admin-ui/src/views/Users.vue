@@ -88,6 +88,8 @@ async function handleResetPassword() {
   try {
     await usersApi.resetPassword(resetUserId.value, resetPassword.value)
     resetDialog.value = false
+    // Resetting your own password ends this login: the 401 sends you to the login page now
+    await loadUsers()
   } catch (e) {
     error.value = getErrorMessage(e)
   } finally {
@@ -109,6 +111,8 @@ async function handleDelete() {
     deleteDialog.value = false
     await loadUsers()
   } catch (e) {
+    // The error is shown on the page, behind the dialog
+    deleteDialog.value = false
     error.value = getErrorMessage(e)
   } finally {
     deleteLoading.value = false

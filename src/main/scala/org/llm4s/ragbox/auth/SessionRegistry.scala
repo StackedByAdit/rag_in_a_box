@@ -27,6 +27,7 @@ trait SessionRegistry[F[_]]:
 
 /** In-memory implementation for development and testing */
 class InMemorySessionRegistry private (
+    stateTtlSeconds: Int,
     authStates: Ref[IO, Map[String, AuthorizationState]],
     sessions: Ref[IO, Map[String, OAuthSessionData]]
 ) extends SessionRegistry[IO]:
@@ -57,8 +58,7 @@ class InMemorySessionRegistry private (
     for
       statesRemoved <- authStates.modify { states =>
         val (expired, valid) = states.partition { case (_, s) =>
-          // Auth states expire based on stateTtl (default 5 min)
-          (now - s.createdAt) > 300000
+          (now - s.createdAt) > stateTtlSeconds * 1000L
         }
         (valid, expired.size)
       }
@@ -75,28 +75,31 @@ class InMemorySessionRegistry private (
   def getStoredSessions: IO[Map[String, OAuthSessionData]] = sessions.get
 
 object InMemorySessionRegistry:
-  def create: IO[InMemorySessionRegistry] =
+  /** @param stateTtlSeconds lifetime of a login state (`OAuthConfig.stateTtl`) */
+  def create(stateTtlSeconds: Int): IO[InMemorySessionRegistry] =
     for
       authStates <- Ref.of[IO, Map[String, AuthorizationState]](Map.empty)
       sessions <- Ref.of[IO, Map[String, OAuthSessionData]](Map.empty)
-    yield new InMemorySessionRegistry(authStates, sessions)
+    yield new InMemorySessionRegistry(stateTtlSeconds, authStates, sessions)
 
 object SessionRegistry:
   /**
-   * Build the session registry selected by `OAUTH_SESSION_STORAGE`.
+   * Build the session registry selected by `OAUTH_SESSION_STORAGE`. Login states are kept for
+   * `stateTtlSeconds` (`OAUTH_STATE_TTL`).
    *
    * - `memory`: single-instance only; sessions are lost on restart.
    * - `postgres`: uses the application's database pool; tables are created/migrated on startup.
    */
   def create(
       storage: OAuthSessionStorage,
-      pool: Option[HikariDataSource]
+      pool: Option[HikariDataSource],
+      stateTtlSeconds: Int
   ): IO[SessionRegistry[IO]] =
     storage match
-      case OAuthSessionStorage.Memory => InMemorySessionRegistry.create.widen
+      case OAuthSessionStorage.Memory => InMemorySessionRegistry.create(stateTtlSeconds).widen
       case OAuthSessionStorage.Postgres =>
         pool match
-          case Some(ds) => PgSessionRegistry.create(ds).widen
+          case Some(ds) => PgSessionRegistry.create(ds, stateTtlSeconds).widen
           case None =>
             IO.raiseError(
               OidcError.ConfigurationError("OAUTH_SESSION_STORAGE=postgres requires a database connection pool")

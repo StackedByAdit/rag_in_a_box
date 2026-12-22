@@ -78,7 +78,8 @@ Failed attempts are throttled per client IP and per username
 
 `expiresIn` is in seconds (`JWT_EXPIRATION`, default 86400 = 24 hours). Send the token as
 `Authorization: Bearer <token>`. There is no logout endpoint for JWTs: discard the token (it
-stops working when it expires, or immediately if the user is deleted or demoted).
+stops working when it expires, or immediately if the user is deleted or their password is changed
+or reset; a demoted administrator's token loses administrator rights).
 
 **401 Unauthorized** (whether the user exists is not revealed)
 
@@ -138,6 +139,10 @@ PUT /api/v1/auth/password
 ```json
 { "message": "Password changed successfully" }
 ```
+
+All the user's JWTs stop working, including the one used for this request:
+[log in](#login) again with the new password. [Access tokens](/guide/access-tokens) (`rat_...`)
+are separate credentials and keep working.
 
 **400 Bad Request** when the current password is wrong or the new one breaks the password
 policy (at least `PASSWORD_MIN_LENGTH` characters, default 12).
@@ -201,6 +206,12 @@ DELETE /api/v1/users/{id}
 **Auth:** Admin. **204 No Content**, or **404** when the user does not exist. The user's
 JWTs stop working immediately.
 
+**409 Conflict** for the last administrator: create another one first.
+
+```json
+{ "error": "conflict", "message": "The last administrator cannot be deleted" }
+```
+
 ---
 
 ## Reset Password {#reset-password}
@@ -216,7 +227,9 @@ PUT /api/v1/users/{id}/password
 ```
 
 **200 OK** `{"message": "Password reset successfully"}`, or **400** when the password is
-missing or breaks the policy.
+missing or breaks the policy. The user's JWTs stop working immediately (your own too, if you
+reset your own password). [Access tokens](/guide/access-tokens) the user created keep working;
+revoke them separately if needed.
 
 ---
 
@@ -250,6 +263,7 @@ Every authenticated endpoint may answer:
 
 Other messages: `Invalid API key`, `Invalid, revoked or expired access token`,
 `Token expired`, `Invalid token`, `User no longer exists`,
+`Password changed. Please log in again.`,
 `Session expired or invalid. Please log in again.`
 
 **403 Forbidden**, e.g.
