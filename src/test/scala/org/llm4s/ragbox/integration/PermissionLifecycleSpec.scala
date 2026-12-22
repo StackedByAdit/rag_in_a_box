@@ -234,6 +234,25 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
     }.unsafeRunSync()
   }
 
+  it should "restore at startup the readers of documents registered before the registry kept them" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val readers = permissionService(db).use { service =>
+      IO {
+        val alice = service.principals.get.getOrCreate(ExternalPrincipal.User("alice")).toOption.get
+        service.ingestWithPermissions("default", "restricted", solarText, readableBy = Set(alice)).unsafeRunSync()
+        service.ingestWithPermissions("default", "open", solarText).unsafeRunSync()
+        Set(alice.value)
+      }
+    }.unsafeRunSync()
+    // What the migration that added the column left: no readers, though the vectors have them
+    connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement())(
+      _.executeUpdate("UPDATE document_registry SET readable_by = '{}'")
+    ))).unsafeRunSync()
+
+    permissionService(db).use(_.getDocumentEntries(Seq("restricted", "open"))).unsafeRunSync()
+      .map(e => e.documentId -> e.readableBy).toMap shouldBe Map("restricted" -> readers, "open" -> Set.empty)
+  }
+
   it should "reject an invalid collection path or pattern with a typed error" in withContainers { pg =>
     val db = freshDatabase(pg)
     permissionService(db).use { service =>

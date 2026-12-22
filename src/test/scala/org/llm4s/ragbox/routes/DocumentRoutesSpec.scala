@@ -275,6 +275,14 @@ class DocumentRoutesSpec extends AnyFlatSpec with Matchers with BeforeAndAfterEa
     mockService.documentRegistry.hasDocument("doc-1") shouldBe false
   }
 
+  "A document's readableBy" should "not limit anyone without permission mode" in {
+    mockService.documentRegistry.seed(Seq(TestFixtures.sampleDocument1.copy(readableBy = Set(1))))
+    val asBob = DocumentRoutes.routes(mockService).asPrincipal(user("bob")).orNotFound
+
+    asBob.run(Request[IO](Method.GET, uri"/api/v1/documents/doc-1")).unsafeRunSync().status shouldBe Status.Ok
+    asBob.run(Request[IO](Method.DELETE, uri"/api/v1/documents/doc-1")).unsafeRunSync().status shouldBe Status.NoContent
+  }
+
   // ============================================================
   // DELETE /api/v1/documents - Batch delete / explicit clear all
   // ============================================================

@@ -212,6 +212,147 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
     }
   }
 
+  // ------------------------------------------------------------ document readers (readableBy)
+
+  /**
+   * Documents about solar panels: in `shared` (anyone may query it) `open` (no readers named),
+   * `for-alice` and `for-hr`; in `closed/child`, which names bob but is below a collection only
+   * alice may query, `under-closed` naming bob.
+   */
+  private def seedReaders(f: Fixture): IO[Unit] = {
+    def collection(path: String, more: (String, Json)*) =
+      f.status(asAdmin(post("/api/v1/collections", Json.obj(("path" -> path.asJson) +: more*)))).map(_ shouldBe Status.Created)
+    def document(id: String, collection: String, readers: String*) =
+      f.status(asAdmin(put(s"/api/v1/documents/$id", solar(collection, readers*)))).map(_ shouldBe Status.Created)
+    collection("shared") *>
+      collection("closed", "queryableBy" -> List("user:alice").asJson, "isLeaf" -> false.asJson) *>
+      collection("closed/child", "queryableBy" -> List("user:bob").asJson) *>
+      document("open", "shared") *>
+      document("for-alice", "shared", "user:alice") *>
+      document("for-hr", "shared", "group:hr") *>
+      document("under-closed", "closed/child", "user:bob").void
+  }
+
+  private def solar(collection: String, readers: String*): Json = Json.obj(
+    "content" -> "Photovoltaic solar panels convert sunlight into electricity.".asJson,
+    "collection" -> collection.asJson,
+    "readableBy" -> readers.asJson
+  )
+
+  private val seededIds = List("open", "for-alice", "for-hr", "under-closed")
+
+  /** The ids `GET /documents` lists and its `total`. */
+  private def listed(f: Fixture, r: Request[IO] => Request[IO], query: String = ""): IO[(Set[String], Int)] =
+    f.run(r(get(s"/api/v1/documents$query"))).map { case (_, body) =>
+      val ids = body.hcursor.downField("documents").values.toList.flatten.flatMap(_.hcursor.get[String]("id").toOption)
+      (ids.toSet, body.hcursor.get[Int]("total").toOption.get)
+    }
+
+  private def tokenFor(f: Fixture, body: (String, Json)*): IO[String] =
+    f.run(asAdmin(post("/api/v1/tokens", Json.obj(("name" -> "t".asJson) +: body*))))
+      .map(_._2.hcursor.get[String]("token").toOption.get)
+
+  "A document's readableBy" should "decide who can get and list it, exactly as it decides who finds it" in
+    withFixture(trusted = true) { f =>
+      for {
+        _ <- seedReaders(f)
+        token <- tokenFor(f, "scopes" -> List("documents:read", "query").asJson)
+        callers = List[(String, Request[IO] => Request[IO], Set[String])](
+          ("alice", as(f.alice), Set("open", "for-alice")),
+          ("carol of hr", r => withUserHeaders("carol", "hr")(asAdmin(r)), Set("open", "for-hr")),
+          ("bob", as(f.bob), Set("open")),
+          ("admin", asAdmin, seededIds.toSet),
+          ("token", as(token), seededIds.toSet)
+        )
+        results <- callers.traverse { case (name, r, expected) =>
+          for {
+            found <- searchIds(f, r)
+            list <- listed(f, r)
+            gets <- seededIds.traverse(id => f.status(r(get(s"/api/v1/documents/$id"))).map(id -> _))
+          } yield (name, expected, found, list, gets)
+        }
+        unreadable <- f.run(as(f.bob)(get("/api/v1/documents/for-alice")))
+        unknown <- f.run(as(f.bob)(get("/api/v1/documents/no-such")))
+        bobSearches <- listed(f, as(f.bob), "?search=for-alice")
+        bobPages <- listed(f, as(f.bob), "?collection=shared&pageSize=1")
+      } yield {
+        results.foreach { case (name, expected, found, list, gets) =>
+          withClue(s"$name: ") {
+            found shouldBe expected
+            list shouldBe (expected, expected.size)
+            gets.collect { case (id, Status.Ok) => id }.toSet shouldBe expected
+            gets.map(_._2).toSet.subsetOf(Set(Status.Ok, Status.NotFound)) shouldBe true
+          }
+        }
+        // Indistinguishable from an id that does not exist
+        unreadable._1 shouldBe Status.NotFound
+        unreadable._2.noSpaces.replace("for-alice", "no-such") shouldBe unknown._2.noSpaces
+        bobSearches shouldBe (Set.empty, 0)
+        bobPages shouldBe (Set("open"), 1)
+      }
+    }
+
+  it should "keep everyone else from changing or deleting it" in withFixture() { f =>
+    def delete(ids: String*) = req(Method.DELETE, "/api/v1/documents").withEntity(Json.obj("documentIds" -> ids.asJson))
+    def dryRun(ids: String*) =
+      req(Method.DELETE, "/api/v1/documents").withEntity(Json.obj("documentIds" -> ids.asJson, "dryRun" -> true.asJson))
+    for {
+      _ <- seedReaders(f)
+      before <- f.run(asAdmin(get("/api/v1/documents/for-alice")))
+      refused <- List(
+        req(Method.DELETE, "/api/v1/documents/for-alice"),
+        delete("open", "for-alice"),
+        dryRun("for-alice"),
+        put("/api/v1/documents/for-alice", solar("shared")),
+        put("/api/v1/documents/for-alice", solar("shared", "user:alice")),
+        put("/api/v1/documents/for-alice", solar("shared", "user:bob")),
+        put("/api/v1/documents/for-alice", Json.obj("content" -> "bob was here".asJson)),
+        // The same answer for a document in a collection bob may not query
+        put("/api/v1/documents/under-closed", solar("shared", "user:bob")),
+        req(Method.DELETE, "/api/v1/documents/under-closed")
+      ).traverse(r => f.run(as(f.bob)(r)))
+      after <- f.run(asAdmin(get("/api/v1/documents/for-alice")))
+      all <- listed(f, asAdmin)
+      aliceFinds <- searchIds(f, as(f.alice))
+      bobFinds <- searchIds(f, as(f.bob))
+    } yield {
+      refused.map(_._1).toSet shouldBe Set(Status.Forbidden)
+      refused.map(_._2.hcursor.get[String]("message").toOption.get).toSet shouldBe
+        Set("Not allowed to use document 'for-alice'", "Not allowed to use document 'under-closed'")
+      after shouldBe before
+      all shouldBe (seededIds.toSet, seededIds.size)
+      aliceFinds shouldBe Set("open", "for-alice")
+      bobFinds shouldBe Set("open")
+    }
+  }
+
+  it should "let readers, administrators and tokens change the document and its readers" in withFixture() { f =>
+    def getAs(user: String, id: String) = f.status(as(user)(get(s"/api/v1/documents/$id")))
+    for {
+      _ <- seedReaders(f)
+      token <- tokenFor(f, "scopes" -> List("documents:write").asJson, "collections" -> List("shared").asJson)
+      aliceShares <- f.status(as(f.alice)(put("/api/v1/documents/for-alice", solar("shared", "user:alice", "user:bob"))))
+      bobReads <- getAs(f.bob, "for-alice")
+      bobLeaves <- f.status(as(f.bob)(put("/api/v1/documents/for-alice", solar("shared", "user:alice"))))
+      bobReadsAgain <- getAs(f.bob, "for-alice")
+      aliceDeletes <- f.status(as(f.alice)(req(Method.DELETE, "/api/v1/documents/for-alice")))
+      bobDeletesOpen <- f.status(as(f.bob)(req(Method.DELETE, "/api/v1/documents/open")))
+      tokenDeletes <- f.status(as(token)(req(Method.DELETE, "/api/v1/documents/for-hr")))
+      tokenElsewhere <- f.status(as(token)(req(Method.DELETE, "/api/v1/documents/under-closed")))
+      left <- listed(f, asAdmin)
+    } yield {
+      aliceShares shouldBe Status.Ok
+      bobReads shouldBe Status.Ok
+      bobLeaves shouldBe Status.Ok
+      bobReadsAgain shouldBe Status.NotFound
+      aliceDeletes shouldBe Status.NoContent
+      bobDeletesOpen shouldBe Status.NoContent
+      tokenDeletes shouldBe Status.NoContent
+      tokenElsewhere shouldBe Status.Forbidden
+      left shouldBe (Set("under-closed"), 1)
+    }
+  }
+
   // ------------------------------------------------------------ identity headers
 
   "Identity headers" should "be ignored unless trusted-proxy mode is on" in withFixture() { f =>
