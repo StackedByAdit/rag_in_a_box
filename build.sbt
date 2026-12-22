@@ -88,13 +88,13 @@ lazy val root = (project in file("."))
       "com.auth0" % "jwks-rsa" % "0.24.3",
 
       // Testing
-      "org.scalatest" %% "scalatest" % "3.2.18" % Test,
-      "org.typelevel" %% "cats-effect-testing-scalatest" % "1.5.0" % Test,
+      "org.scalatest" %% "scalatest" % "3.2.20" % Test,
+      "org.typelevel" %% "cats-effect-testing-scalatest" % "1.8.0" % Test,
       // TestControl: a virtual clock for the ingestion scheduler tests
-      "org.typelevel" %% "cats-effect-testkit" % "3.5.7" % Test,
+      "org.typelevel" %% "cats-effect-testkit" % "3.7.1" % Test,
       // Testcontainers for Docker-based integration tests
-      "com.dimafeng" %% "testcontainers-scala-scalatest" % "0.41.8" % Test,
-      "org.testcontainers" % "testcontainers" % "1.21.4" % Test
+      "com.dimafeng" %% "testcontainers-scala-scalatest" % "0.44.1" % Test,
+      "org.testcontainers" % "testcontainers" % "2.0.5" % Test
     ),
 
     // Assembly settings for fat JAR
