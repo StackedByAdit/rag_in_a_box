@@ -143,6 +143,8 @@ object RagboxApp {
       runtimeConfigManager <- runtimeConfigManager.fold(
         Resource.make(RuntimeConfigManager(config, pool))(_.close())
       )(Resource.pure(_))
+      // Pick up settings changed through other replicas
+      _ <- runtimeConfigManager.refreshPeriodically()
       collectionConfigRegistry <- collectionConfigRegistry.fold(
         Resource.make(PgCollectionConfigRegistry(pool))(_.close())
       )(Resource.pure(_))

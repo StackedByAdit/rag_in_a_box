@@ -207,6 +207,12 @@ advisory locks, so each source is synced by one replica at a time and the others
 outside instead (e.g. a CronJob calling `POST /api/v1/ingest/run`, with no `schedule`) still
 works if you prefer it; a call that lands while a run is in progress gets `409 Conflict`.
 
+### Runtime settings
+
+[Runtime settings](configuration.md#runtime-settings) changed through the API or the admin UI are
+stored in PostgreSQL and work with any `replicaCount`: every replica applies a change within about
+5 seconds.
+
 ### Extra environment variables
 
 `extraEnv` (a list of `EnvVar`s) and `extraEnvFrom` (a list of `envFrom` sources) add

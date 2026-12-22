@@ -204,8 +204,8 @@ curl -X PUT http://localhost:8080/api/v1/config/runtime \
   -d '{"topK": 5}'
 ```
 
-The new value applies to the next query, and survives a restart (see
-[Runtime Settings](configuration.md#runtime-settings)).
+The new value applies to the next query (within about 5 seconds on other replicas), and survives a
+restart (see [Runtime Settings](configuration.md#runtime-settings)).
 
 ### Re-indexing After Changes
 

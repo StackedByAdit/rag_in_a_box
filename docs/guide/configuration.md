@@ -297,7 +297,9 @@ never instructions. The `[n]` a prompt asks for become the response's
 
 Some settings can be changed while the server runs, through `PUT /api/v1/config/runtime`
 (admin only) or the admin UI's Runtime Configuration page. The values above are the
-starting point; a runtime change applies to the next request without a restart.
+starting point; a runtime change applies to the next request without a restart. With several
+replicas, that is the next request on the replica that took the change; the others follow
+within about 5 seconds (see "Several replicas" below).
 
 ```bash
 curl -X PUT http://localhost:8080/api/v1/config/runtime \
@@ -323,10 +325,20 @@ taking requests and is closed once the requests still using it finish. topK is p
 on every call, so it needs no rebuild.
 
 **Persistence.** Every setting changed at runtime is stored in the `runtime_config` table and
-applied over the environment's value at startup, so changes survive a restart (`config_history`
+applied over the environment's value, so changes survive a restart (`config_history`
 keeps the audit trail). Setting a value back to the environment's value removes the stored row,
-so the setting follows the environment again. A stored value that is no longer valid is
-ignored with a warning.
+so the setting follows the environment again. A stored value that is not valid, or a setting this
+version does not know (say, stored by a newer version during a rolling deploy), is ignored with a
+warning and stays stored.
+
+**Several replicas.** Replicas sharing a database share these settings. Each one checks the
+stored settings every 5 seconds and applies what changed, so for about that long after a change
+replicas can answer with different settings, and `GET /api/v1/config/runtime` can still show
+the old ones. If a check fails (the database is unreachable, say), the replica logs a warning,
+keeps the settings it has and tries again. Changes made through different replicas at the same
+time are applied one after the other: changes to different settings are all kept, and for the
+same setting the last one wins. Give every replica the same environment values, since a setting
+that is not stored uses its replica's own.
 
 ### Per-collection chunking
 

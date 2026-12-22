@@ -1,7 +1,8 @@
 package org.llm4s.ragbox.config
 
-import cats.effect.IO
+import cats.effect.{IO, Resource}
 import cats.effect.std.Mutex
+import cats.syntax.functor._
 import org.llm4s.ragbox.db.ConnectionPool
 import org.llm4s.ragbox.model._
 
@@ -9,6 +10,8 @@ import java.sql.{Connection, Timestamp}
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
 import javax.sql.DataSource
+import scala.concurrent.duration._
+import scala.util.control.NoStackTrace
 
 /**
  * Manages runtime-modifiable configuration.
@@ -18,15 +21,17 @@ import javax.sql.DataSource
  * the next request it concerns (see [[RuntimeConfigManager.settingNote]] for the exceptions).
  *
  * Every setting changed at runtime is kept in the `runtime_config` table (one row per setting)
- * and applied over the configuration file's value at startup, so changes survive a restart.
+ * and applied over the configuration file's value, so changes survive a restart and reach every
+ * server on the database: each one re-reads the table every few seconds ([[refreshPeriodically]]).
  * Setting a value back to the configuration file's value removes its row: the setting then
  * follows the configuration file again. `config_history` keeps the audit trail.
  *
  * Reads are lock-free (an `AtomicReference`, so hot-path getters stay synchronous). Updates are
- * serialised by a mutex: each one computes its changes against the current config, writes the
- * history and stored values in one transaction and only then publishes the new config. Two
- * concurrent updates therefore never lose each other's changes, and what is stored always matches
- * the published config (a failed write changes nothing).
+ * serialised across servers by a lock on the table: each one computes its changes against the
+ * stored settings, writes the history and stored values in one transaction and only then publishes
+ * the settings stored. Two concurrent updates therefore never lose each other's changes, and a
+ * failed write changes nothing. The mutex keeps this server from publishing an older read over a
+ * newer one.
  */
 class RuntimeConfigManager private (
   initialConfig: AppConfig,
@@ -44,34 +49,51 @@ class RuntimeConfigManager private (
 
   override def current: RuntimeConfig = currentConfig.get()
 
+  // The rows currentConfig was made from
+  @volatile private var loadedRows: Seq[StoredRow] = Seq.empty
+
   /**
-   * Apply the stored runtime settings. A stored value that no longer parses or validates (the
-   * valid range changed, say) is skipped with a warning, and the configuration file's value is used.
+   * Apply the stored runtime settings if they have changed since they were last read, by this
+   * server or another one.
    */
-  private def loadStored(): IO[Unit] =
-    ConnectionPool.withConnection(dataSource) { connection =>
-      val stmt = connection.createStatement()
-      try {
-        val rs = stmt.executeQuery("SELECT field, value, updated_at FROM runtime_config")
-        val rows = scala.collection.mutable.ArrayBuffer.empty[(String, String, Instant)]
-        while (rs.next()) rows += ((rs.getString("field"), rs.getString("value"), rs.getTimestamp("updated_at").toInstant))
-        rows.toSeq
-      } finally {
-        stmt.close()
-      }
-    }.flatMap { rows =>
-      val (request, unparsed) = storedRequest(rows.map(r => r._1 -> r._2))
-      val invalid = validateAgainst(fileConfig, request).validations.filterNot(_.valid).map(_.field).toSet
-      val (loaded, applied) = applyRequest(fileConfig, withoutFields(request, invalid))
-      IO {
-        (unparsed ++ invalid).foreach { field =>
-          logger.warn(s"Ignoring stored runtime setting '$field': not a valid value; using the configuration file's value")
-        }
-        currentConfig.set(loaded)
-        lastModified = rows.map(_._3).maxOption
-        if (applied.nonEmpty) logger.info(s"Runtime settings restored from the database: ${applied.map(_.field).mkString(", ")}")
-      }
+  def refresh: IO[Unit] =
+    updateLock.lock.surround {
+      ConnectionPool.withConnection(dataSource)(readStored).flatMap(publish)
     }
+
+  /**
+   * [[refresh]] every `interval` in the background, until released. A failed check is logged and
+   * keeps the current settings; the next one tries again.
+   */
+  def refreshPeriodically(interval: FiniteDuration = RefreshInterval): Resource[IO, Unit] =
+    (IO.sleep(interval) *> refresh.handleErrorWith { e =>
+      IO(logger.warn(s"Could not check for changed runtime settings, keeping the current ones: ${e.getMessage}"))
+    }).foreverM.background.void
+
+  private def readStored(connection: Connection): Seq[StoredRow] = {
+    val stmt = connection.createStatement()
+    try {
+      val rs = stmt.executeQuery("SELECT field, value, updated_at FROM runtime_config ORDER BY field")
+      Iterator.continually(rs).takeWhile(_.next())
+        .map(r => StoredRow(r.getString("field"), r.getString("value"), r.getTimestamp("updated_at").toInstant))
+        .toVector
+    } finally {
+      stmt.close()
+    }
+  }
+
+  /** Make `rows` the current settings, unless they already are. */
+  private def publish(rows: Seq[StoredRow]): IO[Unit] = IO.whenA(rows != loadedRows)(IO {
+    val (loaded, ignored) = resolve(fileConfig, rows)
+    val changed = (HotSettings ++ WarmSettings).filter(f => storedValue(loaded, f) != storedValue(currentConfig.get(), f))
+    ignored.foreach { field =>
+      logger.warn(s"Ignoring stored runtime setting '$field': unknown or not a valid value; using the configuration file's value")
+    }
+    currentConfig.set(loaded)
+    lastModified = rows.map(_.updatedAt).maxOption
+    loadedRows = rows
+    if (changed.nonEmpty) logger.info(s"Runtime settings loaded from the database, changed: ${changed.mkString(", ")}")
+  })
 
   /**
    * Get the current runtime configuration.
@@ -129,7 +151,9 @@ class RuntimeConfigManager private (
   def getChunkOverlap: Int = currentConfig.get().chunkOverlap
 
   /**
-   * Update runtime configuration: record and store the changed settings, then publish them.
+   * Update runtime configuration: record and store the changed settings, then publish them. The
+   * request is validated against, and applied to, the settings stored now, which another server
+   * may have changed since the last [[refresh]]. Fails with [[InvalidSettings]] if it is not valid.
    *
    * @param changedBy who made the change (the authenticated principal's id, e.g. `user:alice`),
    *                  recorded in the change history
@@ -138,21 +162,29 @@ class RuntimeConfigManager private (
     updateLock.lock.surround {
       for {
         now <- IO.realTimeInstant
-        current <- IO(currentConfig.get())
-        (updated, changes) = applyRequest(current, request)
-        _ <- IO.whenA(changes.nonEmpty)(
-          ConnectionPool.withTransaction(dataSource) { connection =>
-            changes.foreach { c =>
-              recordChange(connection, c.field, c.oldValue, c.newValue, now, changedBy)
-              storeValue(connection, c.field, c.newValue, now)
-            }
-          } *> IO {
-            currentConfig.set(updated)
-            lastModified = Some(now)
+        (changes, rows) <- ConnectionPool.withTransaction(dataSource) { connection =>
+          lockStored(connection)
+          val (current, _) = resolve(fileConfig, readStored(connection))
+          val validation = validateAgainst(current, request)
+          if (!validation.valid) throw InvalidSettings(validation)
+          val (_, changes) = applyRequest(current, request)
+          changes.foreach { c =>
+            recordChange(connection, c.field, c.oldValue, c.newValue, now, changedBy)
+            storeValue(connection, c.field, c.newValue, now)
           }
-        )
-      } yield updateResponse(updated, changes.map(resultFor))
+          (changes, readStored(connection))
+        }
+        _ <- publish(rows)
+        _ <- IO.whenA(changes.nonEmpty)(IO { lastModified = Some(now) })
+      } yield updateResponse(currentConfig.get(), changes.map(resultFor))
     }
+
+  /** Make other servers' updates wait until this transaction ends. Reads are not blocked. */
+  private def lockStored(connection: Connection): Unit = {
+    val stmt = connection.createStatement()
+    try stmt.execute("LOCK TABLE runtime_config IN SHARE ROW EXCLUSIVE MODE")
+    finally stmt.close()
+  }
 
   /**
    * Validate proposed configuration changes.
@@ -272,6 +304,16 @@ object RuntimeConfigManager {
 
   private val logger = org.slf4j.LoggerFactory.getLogger(classOf[RuntimeConfigManager])
 
+  /** How often a server checks for settings changed through another one. */
+  val RefreshInterval: FiniteDuration = 5.seconds
+
+  /** An update whose values are not valid; nothing was changed. */
+  final case class InvalidSettings(validation: RuntimeConfigValidateResponse)
+      extends RuntimeException("Configuration validation failed") with NoStackTrace
+
+  /** A `runtime_config` row. */
+  private final case class StoredRow(field: String, value: String, updatedAt: Instant)
+
   /** Settings queries and chat messages read (each one's note says where it does not apply). */
   val HotSettings: Seq[String] = Seq("topK", "fusionStrategy", "rrfK", "systemPrompt", "llmTemperature")
 
@@ -367,6 +409,20 @@ object RuntimeConfigManager {
     case "chunkSize" => Some(config.chunkSize.toString)
     case "chunkOverlap" => Some(config.chunkOverlap.toString)
     case _ => None
+  }
+
+  /**
+   * The settings `rows` amount to over `fileConfig`, and the stored fields ignored because they
+   * are unknown (a newer version's) or do not parse or validate. The configuration file's value
+   * is used for those.
+   */
+  private def resolve(fileConfig: RuntimeConfig, rows: Seq[StoredRow]): (RuntimeConfig, Seq[String]) = {
+    val (request, unparsed) = storedRequest(rows.map(r => r.field -> r.value))
+    val invalid = validateAgainst(fileConfig, request).validations.filterNot(_.valid).map(_.field).toSet
+    val loaded = applyRequest(fileConfig, withoutFields(request, invalid))._1
+    // Without the ignored values, the size and overlap left may no longer fit each other
+    val dropped = if (loaded.chunkOverlap < loaded.chunkSize) invalid else invalid ++ Set("chunkSize", "chunkOverlap")
+    (applyRequest(fileConfig, withoutFields(request, dropped))._1, rows.map(_.field).filter(unparsed.toSet ++ dropped))
   }
 
   /**
@@ -498,6 +554,6 @@ object RuntimeConfigManager {
     for {
       lock <- Mutex[IO]
       manager = new RuntimeConfigManager(config, dataSource, lock)
-      _ <- manager.loadStored()
+      _ <- manager.refresh
     } yield manager
 }

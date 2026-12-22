@@ -49,6 +49,9 @@ final class FakeLLM {
   /** What a completion that is not a query rewrite or a rerank answers. */
   @volatile var answer: String = Answer
 
+  /** Runs before each completion is answered, after it is recorded (e.g. to hold a query in flight). */
+  @volatile var beforeAnswer: () => Unit = () => ()
+
   /** While positive, a completion fails with a retryable error, and this is counted down. */
   val transientFailures = new java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -65,6 +68,7 @@ final class FakeLLM {
   private final class Client extends LLMClient {
     override def complete(conversation: Conversation, options: CompletionOptions): Result[Completion] = {
       calls.add(conversation -> options)
+      beforeAnswer()
       val content = reply(conversation)
       if (transientFailures.getAndUpdate(n => math.max(0, n - 1)) > 0)
         Left(org.llm4s.error.ServiceError(503, Id, "overloaded"))
