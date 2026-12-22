@@ -401,7 +401,7 @@ object RAGService {
    *
    * @param reranking           `none`, `cohere` or `llm`
    * @param similarityThreshold minimum vector similarity (0-1) of a retrieved chunk for it to be
-   *                            passed to the LLM and returned (see [[QueryService.aboveThreshold]]).
+   *                            passed to the LLM and returned (see [[QueryService.minScore]]).
    *                            Applied per query; it does not select a different pipeline.
    * @param llmTemperature      the temperature the answer is generated at (0 to 2), passed with
    *                            the call as its completion options; it selects no pipeline either

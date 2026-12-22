@@ -93,14 +93,15 @@ behaviour was last reworked.
 
 ## What ragbox adds to llm4s
 
-ragbox runs on llm4s 1.0.0 and uses it as intended: answers (with their temperature, chat history
-and streaming), permission-filtered hybrid search, pre-chunked ingest, cross-collection deletes,
-tracing and the loaders' URL policy are all llm4s's own. What ragbox still adds, because llm4s has
-no hook for it:
+ragbox runs on llm4s 1.1.0 and uses it as intended: answers (with their temperature, chat history,
+minimum similarity, citations and streaming), model-call retries, permission-filtered hybrid
+search, pre-chunked ingest, cross-collection deletes, tracing and the loaders' URL policy are all
+llm4s's own. What ragbox still adds, because llm4s has no hook for it:
 
 | What ragbox adds | Why |
 |---|---|
-| Answers with a `similarityThreshold` are composed by ragbox: retrieve, drop the chunks below the threshold, then call the answer LLM with llm4s's prompt | `RAG.queryWithAnswer` retrieves and answers in one call, with no step between the two |
+| `similarityThreshold`, and the `score` of vector-only search, are cosine similarities, converted to and from llm4s's scale in `QueryService` | llm4s 1.1.0 scores vectors `(1 + cosine) / 2`. The API's meaning stays the same, so clients, stored experiments and the query log need no change |
+| The vector count in permission mode is summed over the collections | `RAG.stats` is refused with a `SearchIndex`; llm4s counts by collection there |
 | Its own document registry and per-source sync state | llm4s's `DocumentRegistry` and `RAG.sync` (llm4s/llm4s#2714) track a document's id, version and source. ragbox's registry also holds each document's content hash, collection, access list and metadata for the sync API, and `RAG.sync` neither takes pre-chunked documents (per-collection chunking) nor runs with a `SearchIndex` (permission mode) |
 | Ingests without a collection go to the `default` collection in permission mode | llm4s refuses a plain ingest there rather than choosing a collection, as its default collection is public; ragbox makes that choice explicitly |
 | Query metrics are totalled from llm4s's trace events | `RAGAnswerResult.metrics` leaves the query-rewrite and LLM-rerank calls out of its token and cost totals; the trace has them |
@@ -118,6 +119,8 @@ no hook for it:
 - Real-time directory watching (NIO `WatchService`) with debouncing
 - More connectors: GCS, Azure Blob, Confluence, SharePoint, Google Drive
 - Cron schedules for ingestion (today schedules are intervals; see the configuration guide)
+- Incremental S3 listing (llm4s `DocumentLoader.loadChanged`), which needs each object's version kept in
+  ragbox's document registry
 - Query-log ids in query responses, so API clients can send feedback
 - Evaluation datasets and offline scoring (RAGAS-style) alongside the online experiments
 

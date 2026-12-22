@@ -109,4 +109,18 @@ class QueryRequestFieldsSpec extends AnyFlatSpec with Matchers {
     events(3)._2.hcursor.get[String]("answer") shouldBe Right("answer")
     events.last._2.hcursor.get[String]("queryId") shouldBe events.head._2.hcursor.get[String]("queryId")
   }
+
+  "topK" should "be rejected below 1, on every query endpoint" in {
+    val (_, routes) = setup()
+    Seq(
+      "/api/v1/query" -> """{"question": "q", "topK": 0}""",
+      "/api/v1/query" -> """{"question": "q", "overrides": {"topK": -1}}""",
+      "/api/v1/query/stream" -> """{"question": "q", "topK": 0}""",
+      "/api/v1/search" -> """{"query": "q", "topK": 0}"""
+    ).foreach { case (path, body) =>
+      val response = post(routes, path, body)
+      response.status shouldBe Status.BadRequest
+      response.as[String].unsafeRunSync() should include("topK must be at least 1")
+    }
+  }
 }

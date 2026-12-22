@@ -455,16 +455,27 @@ final class DocumentIngestion(
       case (true, None) =>
         IO.raiseError(new IllegalStateException("Permission mode needs the application's connection pool"))
       case (true, Some(ds)) =>
-        ConnectionPool.withTransaction(ds) { conn =>
-          for {
-            defaultId <- PgSchemaManager.createDefaultCollection(conn)
-            migrated <- PgSchemaManager.migrateExistingVectors(conn, config.database.tableName, defaultId)
-          } yield migrated
-        }.flatMap(result => IO.fromEither(result.left.map(e => new RuntimeException(e.message))))
+        pipelines.searchIndex.traverse(index => blockingResult(index.collections.get(CollectionPath.unsafe(DefaultCollection)))).map(_.flatten).flatMap {
+          // llm4s migrates into a leaf only; failing here would keep the server from starting
+          case Some(existing) if !existing.isLeaf =>
+            IO(DocumentIngestion.logger.warn(
+              s"Collection '$DefaultCollection' has sub-collections, so it takes no documents: vectors without a " +
+                "collection were not migrated, and ingests that name no collection will fail"
+            )).as(0L)
+          case _ =>
+            ConnectionPool.withTransaction(ds) { conn =>
+              for {
+                defaultId <- PgSchemaManager.createDefaultCollection(conn)
+                migrated <- PgSchemaManager.migrateExistingVectors(conn, config.database.tableName, defaultId)
+              } yield migrated
+            }.flatMap(result => IO.fromEither(result.left.map(e => new RuntimeException(e.message))))
+        }
     }
 }
 
 object DocumentIngestion {
+
+  private val logger = org.slf4j.LoggerFactory.getLogger(classOf[DocumentIngestion])
 
   /** Tika metadata kept on an uploaded document (lower-cased keys; `dc:` is dropped). */
   private val ExtractedMetadataKeys: Set[String] = Set("dc:title", "title", "dc:creator", "author")

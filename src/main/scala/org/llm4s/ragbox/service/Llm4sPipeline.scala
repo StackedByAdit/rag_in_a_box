@@ -5,12 +5,13 @@ import org.llm4s.config.NamedProviderConfig
 import org.llm4s.error.ConfigurationError
 import org.llm4s.llmconnect.{EmbeddingClient, LLMClient}
 import org.llm4s.llmconnect.config.{EmbeddingModelConfig, EmbeddingProviderConfig, ProviderConfig}
-import org.llm4s.llmconnect.model.{AssistantMessage, Conversation, Message, SystemMessage, UserMessage}
+import org.llm4s.llmconnect.model.{AssistantMessage, Message, UserMessage}
 import org.llm4s.llmconnect.spi.{EmbeddingBuildContext, EmbeddingConfigContext, EmbeddingProviderSection, ProviderBuildContext, ProviderConfigContext, ProviderRegistry}
 import org.llm4s.model.ModelRegistryService
-import org.llm4s.rag.{RAGConfig, RAGSearchResult}
+import org.llm4s.rag.RAGConfig
 import org.llm4s.rag.permissions.SearchIndex
 import org.llm4s.rag.transform.LLMQueryRewriter
+import org.llm4s.reliability.{ReliabilityConfig, ReliableClient}
 import org.llm4s.reranker.{CohereReranker, RerankProviderConfig}
 import org.llm4s.trace.Tracing
 import org.llm4s.types.ProviderModelTypes.{ApiKey, BaseUrl, ModelName}
@@ -29,7 +30,9 @@ object Llm4sPipeline {
 
   /**
    * Build the answer LLM client: resolve the configured provider id through the registry, let its
-   * descriptor turn ragbox's settings into the provider's config, then build the client.
+   * descriptor turn ragbox's settings into the provider's config, then build the client. llm4s's
+   * clients send one request per call, so it is wrapped in a [[ReliableClient]] (retries with
+   * backoff, and a circuit breaker).
    *
    * @return the client and the provider config it was built from, or the reason it could not be built
    */
@@ -51,7 +54,7 @@ object Llm4sPipeline {
       )
       providerConfig <- descriptor.buildConfig(section, ProviderConfigContext.of(id.asString))
       client <- descriptor.build(providerConfig, ProviderBuildContext.of())
-    } yield (client, providerConfig)
+    } yield (ReliableClient(client, id.asString, ReliabilityConfig.default), providerConfig)
   }
 
   /**
@@ -222,22 +225,4 @@ object Llm4sPipeline {
       case ChatTurn("assistant", content) => AssistantMessage(content)
       case ChatTurn(_, content) => UserMessage(content)
     }
-
-  /**
-   * The conversation llm4s's `RAG.queryWithAnswer` sends the LLM - the system prompt, the history,
-   * then the numbered contexts and the question - for the one answer ragbox asks the LLM for
-   * itself: an answer from the chunks above a similarity threshold (see `QueryService`).
-   */
-  def answerConversation(
-    systemPrompt: String,
-    history: Seq[Message],
-    contexts: Seq[RAGSearchResult],
-    question: String
-  ): Conversation = {
-    val contextText = contexts.zipWithIndex.map { case (ctx, i) => s"[${i + 1}] ${ctx.content}" }.mkString("\n\n")
-    Conversation(
-      (SystemMessage(systemPrompt) +: history) :+
-        UserMessage(s"Context:\n$contextText\n\nQuestion: $question\n\nAnswer:")
-    )
-  }
 }

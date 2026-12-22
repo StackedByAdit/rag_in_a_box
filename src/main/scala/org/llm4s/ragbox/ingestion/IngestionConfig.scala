@@ -132,7 +132,7 @@ final case class S3SourceConfig(
   region: String = "us-east-1",
   accessKeyId: Option[Secret] = None,
   secretAccessKey: Option[Secret] = None,
-  patterns: Set[String] = Set("*.md", "*.txt", "*.pdf", "*.docx", "*.doc", "*.json", "*.xml", "*.html", "*.csv"),
+  patterns: Set[String] = Set("*.md", "*.txt", "*.pdf", "*.docx", "*.json", "*.xml", "*.html", "*.csv"),
   metadata: Map[String, String] = Map.empty,
   enabled: Boolean = true
 ) extends SourceConfig {
@@ -412,7 +412,7 @@ object IngestionConfig {
         val accessKeyId = Try(config.getString("access-key-id")).toOption.map(Secret(_))
         val secretAccessKey = Try(config.getString("secret-access-key")).toOption.map(Secret(_))
         val patterns = Try(config.getStringList("patterns").asScala.toSet)
-          .getOrElse(Set("*.md", "*.txt", "*.pdf", "*.docx", "*.doc", "*.json", "*.xml", "*.html", "*.csv"))
+          .getOrElse(Set("*.md", "*.txt", "*.pdf", "*.docx", "*.json", "*.xml", "*.html", "*.csv"))
 
         if (bucket.nonEmpty) {
           Some(S3SourceConfig(

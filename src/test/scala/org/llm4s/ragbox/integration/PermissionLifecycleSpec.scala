@@ -311,6 +311,26 @@ class PermissionLifecycleSpec extends AnyFlatSpec with Matchers with PgVectorFix
     }.unsafeRunSync()
   }
 
+  it should "count the vectors of every collection in the statistics" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    permissionService(db).use { service =>
+      IO(createCollection(service, "other")) *>
+        service.ingestWithPermissions(RAGService.DefaultCollection, "a", solarText) *>
+        service.ingestWithPermissions("other", "b", solarText) *>
+        service.getStats.map { stats =>
+          stats.vectorCount shouldBe vectorCount(db, "a") + vectorCount(db, "b")
+          stats.vectorCount shouldBe stats.chunkCount
+          stats.documentCount shouldBe 2
+        }
+    }.unsafeRunSync()
+  }
+
+  it should "still start when the default collection has sub-collections" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    permissionService(db).use(service => IO(createCollection(service, "default/child"))).unsafeRunSync()
+    permissionService(db).use(_.getStats).unsafeRunSync().vectorCount shouldBe 0
+  }
+
   "Plain mode (no SearchIndex)" should "still ingest, retrieve and delete as before" in withContainers { pg =>
     val db = freshDatabase(pg)
     plainService(db).use { service =>

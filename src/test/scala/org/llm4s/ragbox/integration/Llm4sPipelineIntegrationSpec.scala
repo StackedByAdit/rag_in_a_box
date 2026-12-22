@@ -4,6 +4,7 @@ import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all._
 import org.llm4s.llmconnect.model.{AssistantMessage, SystemMessage, UserMessage}
+import org.llm4s.rag.RAGQueryOptions
 import org.llm4s.ragbox.config.{AppConfig, DatabaseConfig}
 import org.llm4s.ragbox.model.{QueryMetrics, QueryResponse}
 import org.llm4s.ragbox.registry.{QueryLogRegistry, QueryLogging}
@@ -179,14 +180,15 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
       } yield (chat, thresholded)
     })
 
-    llm.streamedCount shouldBe 2
+    llm.streamedCount shouldBe 1
     chat.collect { case AnswerEvent.Delta(text) => text }.mkString shouldBe FakeLLM.Answer
     llm.requests.head._1.messages.map(_.getClass) shouldBe Seq(
       classOf[SystemMessage], classOf[UserMessage], classOf[AssistantMessage], classOf[UserMessage]
     )
-    // Nothing reaches a threshold of 1.0: the contexts event is empty, and the answer still streams
+    // Nothing reaches a threshold of 1.0: no contexts, and llm4s answers without calling the model
     thresholded.head shouldBe AnswerEvent.Contexts(Nil)
-    thresholded.collect { case AnswerEvent.Delta(text) => text }.mkString shouldBe FakeLLM.Answer
+    thresholded.collect { case AnswerEvent.Delta(text) => text } shouldBe Seq(RAGQueryOptions.DefaultNoContextAnswer)
+    llm.requests.size shouldBe 1
   }
 
   it should "end with the failure when the LLM fails" in withContainers { pg =>
@@ -221,7 +223,7 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     conversation.messages(1).content shouldBe "What do zebras look like?"
     conversation.messages(2).content shouldBe "They are striped."
     conversation.messages.last.content should include("Question: Why are they striped?")
-    conversation.messages.last.content should include("[1] Zebras have black and white stripes.")
+    conversation.messages.last.content should include("[1]\n<context>\nZebras have black and white stripes.\n</context>")
     options.temperature shouldBe Some(temperature)
   }
 
@@ -403,7 +405,7 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
         _ <- service.ingestDocument("Zebras have black and white stripes.", "zebra", Map.empty)
         _ <- service.ingestDocument("Penguins live in the southern hemisphere.", "penguin", Map.empty)
         all <- service.queryWithAnswer("zebras have stripes", Some(2))
-        // vector_only: score is the vector similarity; cut between the two chunks
+        // vector_only: score is the cosine similarity, on the threshold's scale; cut between the two chunks
         cut = all.contexts.map(_.score).sum / 2
         filtered <- service.queryWithAnswer("zebras have stripes", Some(2), RAGService.SettingsOverride(similarityThreshold = Some(cut)))
         none <- service.queryWithAnswer("zebras have stripes", Some(2), RAGService.SettingsOverride(similarityThreshold = Some(1.0)))
@@ -422,10 +424,15 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     // What the LLM was sent: llm4s's prompt and the runtime temperature, with only the kept chunks
     val prompts = llm.requests.map { case (conversation, options) => (conversation.messages.last.content, options.temperature) }
     prompts.head._1 should include("Penguins")
-    prompts(1)._1 should include("[1] Zebras have black and white stripes.")
+    prompts(1)._1 should include("[1]\n<context>\nZebras have black and white stripes.\n</context>")
     prompts(1)._1 should not include "Penguins"
     prompts(1)._2 shouldBe Some(testConfig(db, Some(llm)).llm.temperature)
-    prompts(2)._1 should include("Context:\n\n\nQuestion: zebras have stripes")
+    // Nothing reached the threshold of 1.0: answered without a model call
+    prompts.size shouldBe 2
+    none.answer shouldBe RAGQueryOptions.DefaultNoContextAnswer
+    none.usage shouldBe None
+    none.metrics.flatMap(_.llmLatencyMs) shouldBe None
+    none.metrics.map(m => m.chunksRetrieved -> m.chunksUsed) shouldBe Some(2 -> 0)
   }
 
   it should "apply in permission mode too" in withContainers { pg =>
@@ -444,5 +451,61 @@ class Llm4sPipelineIntegrationSpec extends AnyFlatSpec with Matchers with PgVect
     })
     all.contexts.flatMap(_.documentId).toSet shouldBe Set("zebra", "penguin")
     filtered.contexts.flatMap(_.documentId) shouldBe Seq("zebra")
+  }
+
+  it should "be a cosine, as vector_only scores are, and not llm4s's (1 + cos) / 2" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val vectorOnly = RAGService.SettingsOverride(fusionStrategy = Some("vector_only"))
+    val (same, unrelated, aboveUnrelated, zero) = run(plainService(db, llm = Some(FakeLLM())).use { service =>
+      for {
+        _ <- service.ingestDocument("zebra", "zebra", Map.empty)
+        same <- service.queryWithAnswer("zebra", Some(1), vectorOnly)
+        unrelated <- service.queryWithAnswer("quantum", Some(1), vectorOnly)
+        // An unrelated chunk is 0.5 on llm4s's scale, so an unconverted 0.2 would let it through
+        aboveUnrelated <- service.queryWithAnswer("quantum", Some(1), vectorOnly.copy(similarityThreshold = Some(0.2)))
+        zero <- service.queryWithAnswer("quantum", Some(1), vectorOnly.copy(similarityThreshold = Some(0.0)))
+      } yield (same, unrelated, aboveUnrelated, zero)
+    })
+    same.contexts.map(_.score).head shouldBe 1.0 +- 1e-6
+    unrelated.contexts.map(_.score).head should be < 0.2
+    aboveUnrelated.contexts shouldBe empty
+    zero.contexts should have size 1
+  }
+
+  it should "not apply to keyword_only fusion, which has no similarities, in either mode" in withContainers { pg =>
+    val anonymous = org.llm4s.rag.permissions.UserAuthorization.Anonymous
+    val overrides = RAGService.SettingsOverride(fusionStrategy = Some("keyword_only"), similarityThreshold = Some(0.9))
+    val plain = run(plainService(freshDatabase(pg), llm = Some(FakeLLM())).use { service =>
+      service.ingestDocument("Zebras have black and white stripes.", "zebra", Map.empty) *>
+        service.queryWithAnswer("stripes", Some(2), overrides)
+    })
+    val permission = run(permissionService(freshDatabase(pg), llm = Some(FakeLLM())).use { service =>
+      service.ingestWithPermissions(RAGService.DefaultCollection, "zebra", "Zebras have black and white stripes.") *>
+        service.queryWithPermissionsAndAnswer("stripes", anonymous, "*", Some(2), overrides)
+    })
+    Seq(plain, permission).foreach(_.contexts.flatMap(_.documentId) shouldBe Seq("zebra"))
+  }
+
+  "An answer's citations" should "be the numbers of the contexts it cites" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val llm = FakeLLM()
+    llm.answer = "Zebras are striped [1], and more [7]."
+    val response = run(plainService(db, llm = Some(llm)).use { service =>
+      service.ingestDocument("Zebras have black and white stripes.", "zebra", Map.empty) *>
+        service.queryWithAnswer("zebra stripes", Some(2))
+    })
+    response.citations shouldBe Seq(1)
+  }
+
+  "A transient LLM failure" should "be retried" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val llm = FakeLLM()
+    val response = run(plainService(db, llm = Some(llm)).use { service =>
+      service.ingestDocument("Zebras have black and white stripes.", "zebra", Map.empty) *>
+        IO(llm.transientFailures.set(1)) *>
+        service.queryWithAnswer("zebra stripes", Some(2))
+    })
+    response.answer shouldBe FakeLLM.Answer
+    llm.requests.size shouldBe 2
   }
 }

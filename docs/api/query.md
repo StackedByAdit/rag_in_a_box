@@ -54,7 +54,7 @@ POST /api/v1/query
 |-------|------|----------|-------------|
 | `question` | string | Yes | The question (at most 10,000 characters) |
 | `collection` | string | No | Collection pattern (default `*`) |
-| `topK` | integer | No | Chunks to retrieve (default: the runtime `topK`, initially `RAG_TOP_K` = 5) |
+| `topK` | integer | No | Chunks to retrieve, at least 1 (default: the runtime `topK`, initially `RAG_TOP_K` = 5) |
 | `includeMetadata` | boolean | No | `false` returns contexts with an empty `metadata` (`documentId` and `chunkIndex` remain). Default `true` |
 | `experimentId` | string | No | Route the query through this running [experiment](/api/experiments); otherwise the single running experiment (if any) applies |
 | `overrides` | object | No | Per-request settings, see below |
@@ -65,11 +65,13 @@ then `overrides`, then `topK`, then the runtime settings.
 
 `similarityThreshold` (0 to 1) drops retrieved chunks whose vector (cosine) similarity is below
 it: they are neither sent to the LLM nor returned. It is compared with each chunk's vector
-similarity, not with `score`, whose scale depends on the fusion strategy (with `rrf` it is a rank
-score of about 1/(k + rank)); chunks found by keyword search only have no similarity and are
-kept. With a threshold, ragbox runs llm4s's retrieval and answer steps itself (same prompt and
-temperature) so the filter sits between them; `metrics.chunksRetrieved` then counts the chunks
-retrieved and `chunksUsed` those that passed.
+similarity, not with `score` (see [Scores](#scores)). Chunks found by keyword search only have no
+similarity and are dropped too. `0` is no threshold, and with `keyword_only` fusion, which
+computes no similarities, the threshold does not apply. `metrics.chunksRetrieved` counts the
+chunks retrieved and `chunksUsed` those the answer was generated from.
+
+The threshold is a cosine similarity. llm4s states its own minimum score as `(1 + cosine) / 2`;
+ragbox converts between the two, so do not convert it yourself.
 
 `llmTemperature` (0 to 2) is the temperature the answer is generated at; without it, the runtime
 `llmTemperature` applies.
@@ -91,7 +93,7 @@ curl -X POST http://localhost:8080/api/v1/query \
 
 ```json
 {
-  "answer": "Set the AUTH_MODE environment variable...",
+  "answer": "Set the AUTH_MODE environment variable [1]...",
   "contexts": [
     {
       "content": "Authentication can be configured using...",
@@ -101,6 +103,7 @@ curl -X POST http://localhost:8080/api/v1/query \
       "chunkIndex": 0
     }
   ],
+  "citations": [1],
   "usage": {
     "promptTokens": 450,
     "completionTokens": 120,
@@ -124,6 +127,28 @@ curl -X POST http://localhost:8080/api/v1/query \
 `queryId` is the query's log id: pass it to [`POST /api/v1/feedback`](/api/analytics#feedback)
 to rate the answer (only you, or an administrator, may).
 
+`contexts` are the chunks the answer was generated from, in the order the LLM was given them.
+llm4s leaves out duplicate chunks and chunks that do not fit its context token budget, so there can
+be fewer than `topK`. `citations` lists the contexts the answer cites as `[n]`, numbered from 1:
+`[1]` is `contexts[0]`. The default system prompt asks for such citations; with a custom prompt
+that does not, the list is usually empty.
+
+When nothing relevant is found, `contexts` is empty and `answer` is llm4s's fixed text ("I could
+not find anything relevant to the question in the indexed documents."). The LLM is not called, so
+`usage` and `metrics.llmLatencyMs` are `null`.
+
+### Scores {#scores}
+
+A context's `score` is what ranked it, and its scale depends on the settings:
+
+| Settings | `score` |
+|----------|---------|
+| `vector_only`, no reranking | Vector (cosine) similarity, 0 to 1: the scale of `similarityThreshold` |
+| `rrf` | Rank score, about 1/(k + rank) |
+| `weighted` | llm4s's weighted sum of vector and keyword scores |
+| `keyword_only` | Keyword (full-text) score |
+| Any, with reranking | The reranker's relevance score |
+
 `usage` is the answer completion's token usage. `metrics` comes from llm4s tracing: the
 query's embedding, search and answer-generation latencies, tokens over every completion it
 made (including query rewriting and LLM reranking, when enabled), and an estimated cost for
@@ -146,7 +171,7 @@ events, each `data` a JSON object:
 | `start` | `{"queryId", "timestamp"}` |
 | `context` | `{"context": <context item>, "index", "timestamp"}`, one per chunk the answer is generated from, before the LLM is called |
 | `chunk` | `{"chunk", "timestamp"}`, the next piece of the answer's text, as the LLM generates it |
-| `answer` | `{"answer", "timestamp"}`, the whole answer, after its chunks |
+| `answer` | `{"answer", "citations", "timestamp"}`, the whole answer, after its chunks, and the contexts it cites (from 1, so `1` is the context with `index` 0) |
 | `usage` | `{"usage": {"promptTokens", "completionTokens", "totalTokens"}, "timestamp"}`, when known |
 | `complete` | `{"queryId", "totalContexts", "timestamp"}`; `queryId` (as in `start`) is the query-log id for `POST /feedback` |
 | `error` | `{"error": "query_failed", "message", "timestamp"}`, the last event of a query that failed, at any point after `start` |
@@ -165,7 +190,7 @@ event: chunk
 data: {"chunk":" AUTH_MODE environment variable...","timestamp":"..."}
 
 event: answer
-data: {"answer":"Set the AUTH_MODE environment variable...","timestamp":"..."}
+data: {"answer":"Set the AUTH_MODE environment variable...","citations":[],"timestamp":"..."}
 
 event: complete
 data: {"queryId":"5b0c...","totalContexts":1,"timestamp":"..."}

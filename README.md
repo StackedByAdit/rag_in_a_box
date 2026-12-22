@@ -40,7 +40,8 @@ admin UI under **API Docs** (`/admin/api-docs`).
 | llm4s feature | Where ragbox uses it |
 |---|---|
 | Provider registry (`ProviderRegistry`, ServiceLoader provider modules) | Every LLM and embedding client is resolved by provider id (`openai/gpt-4o`, `anthropic/...`, `voyage`, `ollama`, or any module on the classpath); nothing in ragbox matches on provider names (`Llm4sPipeline`). |
-| `RAG` pipeline (`RAG.queryWithAnswer`, `RAGConfig`) | Search and answer generation, with per-call completion options (temperature) and chat `history`; pipelines are pooled by their settings (`PipelinePool`). |
+| `RAG` pipeline (`RAG.queryWithAnswer`, `RAGConfig`) | Search and answer generation, with per-call completion options (temperature), a minimum similarity (`RAGQueryOptions`), `[n]` citations and chat `history`; pipelines are pooled by their settings (`PipelinePool`). |
+| `ReliableClient` | Retries and a circuit breaker around every answer-model call. |
 | Streaming answers (`RAG.queryWithAnswerStreaming`) | `/query/stream` and the chat message stream: the contexts, then the answer as the LLM generates it, as Server-Sent Events. |
 | Pre-chunked ingest (`RAG.ingestChunks`, `ingestChunksWithPermissions`) | Each document is chunked once, with its collection's chunking, and llm4s embeds and indexes those chunks. |
 | PostgreSQL hybrid search (pgvector + full-text) and `FusionStrategy` | Default search mode with RRF or weighted fusion. |
