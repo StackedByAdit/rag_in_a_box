@@ -59,12 +59,6 @@ object QueryMetricsTracing {
   /** What one llm4s call traced. */
   final case class Collected(events: Vector[TraceEvent]) {
 
-    /** Embedding calls: their total duration, when every call reported one. */
-    def embeddingDuration: Option[FiniteDuration] = {
-      val durations = embeddingEvents.map(_.duration)
-      if (durations.isEmpty || durations.exists(_.isEmpty)) None else Some(durations.flatten.reduce(_ + _))
-    }
-
     def embeddingTokens: Option[Int] =
       Option.when(embeddingEvents.nonEmpty)(embeddingEvents.map(_.usage.totalTokens).sum)
 

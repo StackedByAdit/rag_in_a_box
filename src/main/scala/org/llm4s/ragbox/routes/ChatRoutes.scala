@@ -133,168 +133,51 @@ object ChatRoutes {
 
     // POST /api/v1/chat/sessions/:id/messages - Send message (non-streaming)
     case (req @ POST -> Root / "api" / "v1" / "chat" / "sessions" / sessionId / "messages") as principal =>
-      for {
-        sessionOpt <- visibleSession(chatRegistry, principal, sessionId)
-        response <- sessionOpt match {
-          case None =>
-            NotFound(ErrorResponse.notFound(s"Session '$sessionId' not found").asJson)
-          case Some(session) if !principal.canAccessPattern(session.collectionPattern) =>
-            Authz.requirePattern(principal, session.collectionPattern)(IO.never)
-          case Some(session) =>
-            req.as[SendChatMessageRequest].flatMap { body =>
-            InputValidation.toResponse(InputValidation.validateQuery(body.content)).getOrElse(for {
+      receiveMessage(chatRegistry, queryLogRegistry, config, principal, sessionId, req) { exchange =>
+        for {
+          startTime <- IO.realTimeInstant
+          queryResult <- ragService.chatAs(principal, exchange.question, exchange.history, exchange.session.collectionPattern).attempt
+          endTime <- IO.realTimeInstant
+          totalLatencyMs = (endTime.toEpochMilli - startTime.toEpochMilli).toInt
 
-              // Earlier messages, sent to the LLM as conversation history
-
-              history <- recentHistory(chatRegistry, sessionId, config)
-
-
-              // Add user message
-              userMessage <- chatRegistry.addMessage(
-                sessionId = sessionId,
-                role = "user",
-                content = body.content
-              )
-
-              // Update session title if this is the first message
-              _ <- if (session.messageCount == 0) {
-                chatRegistry.updateSessionTitle(sessionId, body.content)
-              } else {
-                IO.unit
+          resp <- queryResult match {
+            case Right(queryResponse) =>
+              exchange.storeAnswer(queryResponse, totalLatencyMs, None).flatMap(reply =>
+                Ok(Json.obj(
+                  "userMessage" -> exchange.userMessage.asJson,
+                  "assistantMessage" -> reply.asJson
+                )))
+            case Left(e) =>
+              exchange.storeFailure(e, totalLatencyMs, None).flatMap { case (errorMessage, reply) =>
+                Ok(Json.obj(
+                  "userMessage" -> exchange.userMessage.asJson,
+                  "assistantMessage" -> reply.asJson,
+                  "error" -> Json.fromString(errorMessage)
+                ))
               }
-
-              userId = Some(PermissionContext.userId(principal))
-
-              startTime <- IO.realTimeInstant
-
-              // Execute RAG query
-              queryResult <- ragService.chatAs(principal, body.content, history, session.collectionPattern).attempt
-
-              endTime <- IO.realTimeInstant
-              totalLatencyMs = (endTime.toEpochMilli - startTime.toEpochMilli).toInt
-
-              resp <- queryResult match {
-                case Right(queryResponse) =>
-                  for {
-                    // Log the query
-                    queryLogId <- QueryLogging.logAnswer(queryLogRegistry, body.content, Some(session.collectionPattern), userId, totalLatencyMs, queryResponse)
-
-                    // Add assistant message with link to query log
-                    assistantMessage <- chatRegistry.addMessage(
-                      sessionId = sessionId,
-                      role = "assistant",
-                      content = queryResponse.answer,
-                      contexts = Some(queryResponse.contexts),
-                      usage = queryResponse.usage,
-                      queryLogId = Some(queryLogId)
-                    )
-
-                    // Return both messages
-                    result <- Ok(Json.obj(
-                      "userMessage" -> userMessage.asJson,
-                      "assistantMessage" -> assistantMessage.asJson
-                    ))
-                  } yield result
-
-                case Left(e) =>
-                  for {
-                    errorMessage <- ErrorHandling.clientMessage(e, "Query failed")
-                    // Log the failure, as /query does, so analytics and experiments count it
-                    failureLogId <- logChatFailure(queryLogRegistry, body.content, session.collectionPattern, userId, totalLatencyMs, e, None)
-                    // Add error message, linked to its query-log entry
-                    errorAssistant <- chatRegistry.addMessage(
-                      sessionId = sessionId,
-                      role = "assistant",
-                      content = s"$ErrorReplyPrefix $errorMessage",
-                      queryLogId = failureLogId
-                    )
-
-                    result <- Ok(Json.obj(
-                      "userMessage" -> userMessage.asJson,
-                      "assistantMessage" -> errorAssistant.asJson,
-                      "error" -> Json.fromString(errorMessage)
-                    ))
-                  } yield result
-              }
-            } yield resp)
-            }
-        }
-      } yield response
+          }
+        } yield resp
+      }
 
     // POST /api/v1/chat/sessions/:id/messages/stream - Send message, the reply streamed as
     // Server-Sent Events while the LLM generates it (see AnswerSse)
     case (req @ POST -> Root / "api" / "v1" / "chat" / "sessions" / sessionId / "messages" / "stream") as principal =>
-      for {
-        sessionOpt <- visibleSession(chatRegistry, principal, sessionId)
-        response <- sessionOpt match {
-          case None =>
-            NotFound(ErrorResponse.notFound(s"Session '$sessionId' not found").asJson)
-          case Some(session) if !principal.canAccessPattern(session.collectionPattern) =>
-            Authz.requirePattern(principal, session.collectionPattern)(IO.never)
-          case Some(session) =>
-            req.as[SendChatMessageRequest].flatMap { body =>
-            InputValidation.toResponse(InputValidation.validateQuery(body.content)).getOrElse(for {
-
-              // Earlier messages, sent to the LLM as conversation history
-
-              history <- recentHistory(chatRegistry, sessionId, config)
-
-
-              // Add user message first
-              userMessage <- chatRegistry.addMessage(
-                sessionId = sessionId,
-                role = "user",
-                content = body.content
-              )
-
-              // Update session title if this is the first message
-              _ <- if (session.messageCount == 0) {
-                chatRegistry.updateSessionTitle(sessionId, body.content)
-              } else {
-                IO.unit
-              }
-
-              // The query-log id the answer is logged under (the events' queryId)
-              queryId <- IO.randomUUID.map(_.toString)
-
-              userId = Some(PermissionContext.userId(principal))
-            } yield AnswerSse.response(
-              start = Json.obj(
-                "queryId" -> Json.fromString(queryId),
-                "userMessageId" -> Json.fromString(userMessage.id)
-              ),
-              queryId = queryId,
-              events = ragService.chatStreamAs(principal, body.content, history, session.collectionPattern)
-            )(
-              // Log the answer and store it as the reply, linked to its query-log entry
-              onCompleted = (queryResponse, totalLatencyMs) =>
-                for {
-                  logId <- QueryLogging.logAnswer(queryLogRegistry, body.content, Some(session.collectionPattern), userId, totalLatencyMs, queryResponse, id = Some(queryId))
-                  _ <- chatRegistry.addMessage(
-                    sessionId = sessionId,
-                    role = "assistant",
-                    content = queryResponse.answer,
-                    contexts = Some(queryResponse.contexts),
-                    usage = queryResponse.usage,
-                    queryLogId = Some(logId)
-                  )
-                } yield (),
-              // Log the failure (under the stream's queryId) and store it as the reply
-              onFailed = (e, totalLatencyMs) =>
-                for {
-                  errorMessage <- ErrorHandling.clientMessage(e, "Query failed")
-                  failureLogId <- logChatFailure(queryLogRegistry, body.content, session.collectionPattern, userId, totalLatencyMs, e, Some(queryId))
-                  _ <- chatRegistry.addMessage(
-                    sessionId = sessionId,
-                    role = "assistant",
-                    content = s"$ErrorReplyPrefix $errorMessage",
-                    queryLogId = failureLogId
-                  )
-                } yield ()
-            ))
-            }
+      receiveMessage(chatRegistry, queryLogRegistry, config, principal, sessionId, req) { exchange =>
+        // The query-log id the answer is logged under (the events' queryId)
+        IO.randomUUID.map(_.toString).map { queryId =>
+          AnswerSse.response(
+            start = Json.obj(
+              "queryId" -> Json.fromString(queryId),
+              "userMessageId" -> Json.fromString(exchange.userMessage.id)
+            ),
+            queryId = queryId,
+            events = ragService.chatStreamAs(principal, exchange.question, exchange.history, exchange.session.collectionPattern)
+          )(
+            onCompleted = exchange.storeAnswer(_, _, Some(queryId)).void,
+            onFailed = exchange.storeFailure(_, _, Some(queryId)).void
+          )
         }
-      } yield response
+      }
 
     // PUT /api/v1/chat/messages/:id/rate - Rate a message
     case (req @ PUT -> Root / "api" / "v1" / "chat" / "messages" / messageId / "rate") as principal =>
@@ -368,25 +251,81 @@ object ChatRoutes {
       .toSeq
 
   /**
-   * Log a chat answer that failed, like `/query` does (`failed = true`), so analytics error rates
-   * and experiment results count chat failures too. A rejected request (invalid input) is not a
-   * query and is not logged; logging never fails the request.
-   *
-   * @return the query-log id, if the failure was logged
+   * Check and store a message sent to a session, then answer it with `respond`. The message
+   * titles a session that has none.
    */
-  private def logChatFailure(
+  private def receiveMessage(
+    chatRegistry: ChatSessionRegistry,
     queryLogRegistry: QueryLogRegistryBase,
-    question: String,
-    collectionPattern: String,
-    userId: Option[String],
-    totalLatencyMs: Int,
-    error: Throwable,
-    id: Option[String]
-  ): IO[Option[String]] =
-    error match {
-      case _: InvalidRequestError => IO.pure(None)
-      case e =>
-        QueryLogging.logFailure(queryLogRegistry, question, Some(collectionPattern), userId, totalLatencyMs, e, id = id)
-          .attempt.map(_.toOption)
+    config: Option[AppConfig],
+    principal: Principal,
+    sessionId: String,
+    req: Request[IO]
+  )(respond: Exchange => IO[Response[IO]]): IO[Response[IO]] =
+    visibleSession(chatRegistry, principal, sessionId).flatMap {
+      case None =>
+        NotFound(ErrorResponse.notFound(s"Session '$sessionId' not found").asJson)
+      case Some(session) if !principal.canAccessPattern(session.collectionPattern) =>
+        Authz.requirePattern(principal, session.collectionPattern)(IO.never)
+      case Some(session) =>
+        req.as[SendChatMessageRequest].flatMap { body =>
+          InputValidation.toResponse(InputValidation.validateQuery(body.content)).getOrElse(for {
+            // Earlier messages, sent to the LLM as conversation history
+            history <- recentHistory(chatRegistry, sessionId, config)
+            userMessage <- chatRegistry.addMessage(sessionId = sessionId, role = "user", content = body.content)
+            _ <- IO.whenA(session.messageCount == 0)(chatRegistry.updateSessionTitle(sessionId, body.content))
+            response <- respond(new Exchange(chatRegistry, queryLogRegistry, principal, session, body.content, history, userMessage))
+          } yield response)
+        }
     }
+
+  /** A stored user message, and how the reply to it is logged and stored. */
+  private final class Exchange(
+    chatRegistry: ChatSessionRegistry,
+    queryLogRegistry: QueryLogRegistryBase,
+    principal: Principal,
+    val session: ChatSession,
+    val question: String,
+    val history: Seq[Llm4sPipeline.ChatTurn],
+    val userMessage: ChatMessageRecord
+  ) {
+    private val collectionPattern = Some(session.collectionPattern)
+    private val userId = Some(PermissionContext.userId(principal))
+
+    /** Log the answer (under `queryId`, if given) and store it as the reply, linked to its query-log entry. */
+    def storeAnswer(answer: QueryResponse, totalLatencyMs: Int, queryId: Option[String]): IO[ChatMessageRecord] =
+      QueryLogging.logAnswer(queryLogRegistry, question, collectionPattern, userId, totalLatencyMs, answer, id = queryId)
+        .flatMap(logId => chatRegistry.addMessage(
+          sessionId = session.id,
+          role = "assistant",
+          content = answer.answer,
+          contexts = Some(answer.contexts),
+          usage = answer.usage,
+          queryLogId = Some(logId)
+        ))
+
+    /**
+     * Log the failure, like `/query` does (`failed = true`), so analytics error rates and
+     * experiment results count chat failures too, and store it as the reply. A rejected request
+     * (invalid input) is not a query and is not logged; logging never fails the request.
+     *
+     * @return what the client is told, and the stored reply
+     */
+    def storeFailure(error: Throwable, totalLatencyMs: Int, queryId: Option[String]): IO[(String, ChatMessageRecord)] =
+      for {
+        errorMessage <- ErrorHandling.clientMessage(error, "Query failed")
+        logId <- error match {
+          case _: InvalidRequestError => IO.pure(None)
+          case e =>
+            QueryLogging.logFailure(queryLogRegistry, question, collectionPattern, userId, totalLatencyMs, e, id = queryId)
+              .attempt.map(_.toOption)
+        }
+        reply <- chatRegistry.addMessage(
+          sessionId = session.id,
+          role = "assistant",
+          content = s"$ErrorReplyPrefix $errorMessage",
+          queryLogId = logId
+        )
+      } yield (errorMessage, reply)
+  }
 }

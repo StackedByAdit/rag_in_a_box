@@ -154,21 +154,6 @@ class UserRegistry(dataSource: DataSource) {
     }
 
   /**
-   * Update user role.
-   */
-  def updateRole(id: Int, role: UserRole): IO[Boolean] = ConnectionPool.withConnection(dataSource) { connection =>
-    val sql = "UPDATE users SET role = ? WHERE id = ?"
-    val stmt = connection.prepareStatement(sql)
-    try {
-      stmt.setString(1, role.name)
-      stmt.setInt(2, id)
-      stmt.executeUpdate() > 0
-    } finally {
-      stmt.close()
-    }
-  }
-
-  /**
    * Delete user. Fails with a [[ConflictError]] for the last administrator.
    */
   def delete(id: Int): IO[Boolean] = ConnectionPool.withTransaction(dataSource) { connection =>

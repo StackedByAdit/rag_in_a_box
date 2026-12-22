@@ -335,7 +335,7 @@ class SuggestionService(
           description = f"Only ${utilization * 100}%.0f%% of retrieved chunks are used for this collection.",
           collection = Some(metrics.collection),
           evidence = SuggestionEvidence("chunk_utilization", utilization, Thresholds.LowChunkUtilization, metrics.queryCount, timeRange),
-          recommendation = "Configure collection-specific chunk size via the /api/v1/config/collections endpoint.",
+          recommendation = "Configure collection-specific chunk size with PUT /api/v1/collections/{name}/config.",
           estimatedImpact = "Better precision for this collection",
           currentValue = Some(s"${config.chunkSize} chars (global)"),
           suggestedValue = Some(s"${(config.chunkSize * 0.6).toInt} chars for this collection")

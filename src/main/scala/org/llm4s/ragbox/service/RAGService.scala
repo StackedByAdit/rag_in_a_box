@@ -250,9 +250,6 @@ class RAGService(
   ): IO[DocumentUpsertResponse] =
     documents.upsertWithPermissions(collectionPath, documentId, content, metadata, readableBy, providedHash, sourceId)
 
-  def deleteFromCollection(collectionPath: String, documentId: String): IO[Long] =
-    documents.deleteFromCollection(collectionPath, documentId)
-
   def ensureDefaultCollection: IO[Long] = documents.ensureDefaultCollection
 
   // ============================================================
