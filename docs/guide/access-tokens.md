@@ -82,6 +82,10 @@ sub-collections** (`confluence/ENG` also allows `confluence/ENG/api`):
 - `GET /api/v1/stats` and `GET /api/v1/sync/status` count only the allowed collections
 - queries must name a collection inside the restriction (`confluence/ENG`,
   `confluence/ENG/*`, `confluence/ENG/**`); `*` and other collections answer `403`
+- search, query and chat need [permission mode](permissions.md). Without it retrieval cannot be
+  limited to collections, so every search, query and chat request from a restricted token answers
+  `403`. The server also runs without permission mode when its setup fails at startup; set
+  `PERMISSIONS_REQUIRED=true` to make it refuse to start instead
 - `POST /api/v1/sync` with `keepDocumentIds` only prunes documents inside the allowed
   collections (and, like any prune, only the documents of its `source`; `scope: all` needs an
   administrator)
@@ -377,8 +381,9 @@ One or more scopes in the request are invalid. Valid scopes:
 
 ### "Forbidden" (403)
 
-The token lacks the scope the operation needs, or the collection is outside the token's
-restriction. The message says which.
+The token lacks the scope the operation needs, the collection is outside the token's
+restriction, or a collection-restricted token searched, queried or chatted on a server without
+permission mode. The message says which.
 
 ### "Invalid, revoked or expired access token" (401)
 

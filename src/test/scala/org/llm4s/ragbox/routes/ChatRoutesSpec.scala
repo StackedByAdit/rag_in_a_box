@@ -65,7 +65,8 @@ class ChatRoutesSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
   private def chat(
     db: DatabaseConfig,
     historyMessages: Int = 10,
-    rag: MockRAGService = new MockRAGService(),
+    // Permission mode, where collection-restricted tokens may chat
+    rag: MockRAGService = new MockRAGService() { override def hasPermissions: Boolean = true },
     logs: InMemoryQueryLogRegistry = InMemoryQueryLogRegistry()
   ): Resource[IO, Chat] =
     pool(db).evalMap(ds => ChatSessionRegistry(ds)).map { registry =>

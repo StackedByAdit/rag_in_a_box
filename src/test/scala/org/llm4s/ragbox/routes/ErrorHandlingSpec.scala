@@ -6,7 +6,7 @@ import io.circe.Json
 import org.http4s._
 import org.http4s.circe._
 import org.http4s.implicits._
-import org.llm4s.ragbox.service.{ConflictError, InvalidRequestError, LlmUnavailableError, NotFoundError}
+import org.llm4s.ragbox.service.{ConflictError, ForbiddenError, InvalidRequestError, LlmUnavailableError, NotFoundError}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -24,6 +24,8 @@ class ErrorHandlingSpec extends AnyFlatSpec with Matchers {
   "ErrorHandling" should "map service errors to their status with their message" in {
     respond(InvalidRequestError("bad pattern")) shouldBe (Status.BadRequest -> respond(InvalidRequestError("bad pattern"))._2)
     fields(respond(InvalidRequestError("bad pattern"))._2) shouldBe ("bad_request" -> "bad pattern")
+    respond(ForbiddenError("not yours"))._1 shouldBe Status.Forbidden
+    fields(respond(ForbiddenError("not yours"))._2) shouldBe ("forbidden" -> "not yours")
     respond(NotFoundError("no such thing"))._1 shouldBe Status.NotFound
     fields(respond(ConflictError("exists"))._2) shouldBe ("conflict" -> "exists")
     respond(ConflictError("exists"))._1 shouldBe Status.Conflict

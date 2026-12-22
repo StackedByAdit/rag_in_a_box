@@ -2,6 +2,7 @@ package org.llm4s.ragbox.service
 
 import cats.effect.IO
 import cats.effect.unsafe.implicits.global
+import cats.syntax.all._
 import org.llm4s.error.LLMError
 import org.llm4s.rag.permissions._
 import org.llm4s.ragbox.model._
@@ -93,6 +94,20 @@ class RAGServiceFacadeSpec extends AnyFlatSpec with Matchers {
       "search" -> ("s", Some(4)),
       "chatAnswer" -> ("c", history, None, None)
     )
+  }
+
+  it should "refuse a collection-restricted token every retrieval method, without searching" in {
+    val rag = new Recording(None)
+    val token = TestAuth.token(Set("query"), Some(Set("docs")))
+    val results = List(
+      rag.answer(token, "q", "docs", None),
+      rag.answerStream(token, "q", "docs", None).compile.drain,
+      rag.searchAs(token, "s", "docs", None),
+      rag.chatAs(token, "c", Nil, "docs"),
+      rag.chatStreamAs(token, "c", Nil, "docs").compile.drain
+    ).traverse(_.attempt).unsafeRunSync()
+    results.map(_.left.toOption) shouldBe List.fill(5)(Some(ForbiddenError(RAGService.RestrictedTokenMessage)))
+    rag.calls shouldBe empty
   }
 
   it should "ingest and upsert plainly, ignoring collections and access lists" in {

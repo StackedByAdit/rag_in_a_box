@@ -111,7 +111,8 @@ index, auth, analytics) uses the same effective connection settings.
 At startup the server initializes a permission-aware search index. If that fails
 (for example the database is unreachable or the schema cannot be migrated), the
 default behaviour is to log a warning and fall back to **legacy mode, in which
-queries ignore all document permissions**. The startup log always states the
+queries ignore all document permissions**. Access tokens restricted to collections get
+`403` from search, query and chat in that mode. The startup log always states the
 actual mode (`Permission-based RAG: enabled` or `Permission-based RAG: DISABLED`).
 
 Set `PERMISSIONS_REQUIRED=true` (HOCON `permissions.required`) to make this a

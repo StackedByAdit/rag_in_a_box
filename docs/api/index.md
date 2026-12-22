@@ -83,7 +83,8 @@ Access tokens without the `admin` scope may only reach these paths (everything e
 `403` before any route runs): `/api/v1/documents/**`, `GET /api/v1/collections`,
 `/api/v1/stats`, `/api/v1/sync/**`, `/api/v1/query/**`, `/api/v1/search`, `/api/v1/chat/**`,
 `/api/v1/auth/me` and `/ws`. A token restricted to collections only sees and changes documents
-in those collections (and their descendants), and may only query patterns inside them.
+in those collections (and their descendants), and may only query patterns inside them; without
+permission mode it gets `403` from query, search and chat.
 
 ## Endpoints
 
@@ -205,7 +206,7 @@ Error responses are JSON with this shape:
 | 400 | `bad_request`, `validation_failed` | Invalid request body (malformed JSON, a missing or mistyped field; `details` names it) or query parameter (`details` names it, e.g. `Invalid 'page': abc`) |
 | 400 | `configuration_error` | Answer generation requested but no LLM is configured |
 | 401 | `unauthorized` | Missing or invalid credentials |
-| 403 | `forbidden` | Not an administrator, missing token scope, collection outside a token's restriction, or a change to a document the caller cannot read |
+| 403 | `forbidden` | Not an administrator, missing token scope, collection outside a token's restriction, a collection-restricted token's search, query or chat without permission mode, or a change to a document the caller cannot read |
 | 404 | `not_found` | Resource not found, not visible to the caller, or an id that cannot exist (e.g. a query-log id that is not a UUID) |
 | 409 | `conflict` | The request conflicts with the current state: an existing collection, an ingestion run already in progress |
 | 415 | `unsupported_media_type` | The body is not JSON where JSON is expected |

@@ -88,9 +88,17 @@ class RAGService(
   // Permission-aware dispatch
   // ============================================================
 
-  /** The caller's llm4s authorization in permission mode; None without permissions. */
+  /**
+   * Refuse a collection-restricted token without permissions, where retrieval cannot be limited to
+   * its collections. Every retrieval method checks this through [[authorizationFor]]; routes check
+   * it first too (`Authz.retrievalPaths`), since a started stream can no longer answer 403.
+   */
+  def requireRetrieval(principal: Principal): IO[Unit] =
+    IO.raiseWhen(!hasPermissions && principal.isCollectionRestricted)(ForbiddenError(RAGService.RestrictedTokenMessage))
+
+  /** The caller's llm4s authorization in permission mode; None without permissions (see [[requireRetrieval]]). */
   def authorizationFor(principal: Principal): IO[Option[UserAuthorization]] =
-    principals.filter(_ => hasPermissions).traverse(ps => PermissionContext.authorization(principal, ps))
+    requireRetrieval(principal) *> principals.filter(_ => hasPermissions).traverse(ps => PermissionContext.authorization(principal, ps))
 
   /** Answer `question` as `principal`: permission-filtered to `collectionPattern` in permission mode. */
   def answer(
@@ -398,6 +406,11 @@ object RAGService {
    * `PgSchemaManager`'s default collection: public and a leaf.
    */
   val DefaultCollection: String = "default"
+
+  /** Why [[RAGService.requireRetrieval]] refuses a token. */
+  val RestrictedTokenMessage: String =
+    "Access tokens restricted to collections cannot search, query or chat on this server: " +
+      "it runs without permission mode, so results cannot be limited to those collections"
 
   /** Keyword table the pipeline uses in both modes (llm4s `PgConfig`'s default). */
   val KeywordTableName: String = Llm4sPipeline.KeywordTableName

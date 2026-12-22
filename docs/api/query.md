@@ -38,7 +38,8 @@ In permission mode (PostgreSQL search index available), results are filtered by 
 authenticated caller's collection permissions and each document's `readableBy`
 (see [Permissions](/guide/permissions)). `X-User-Id` / `X-Group-Ids` are only honoured from an
 administrator credential with `AUTH_TRUSTED_PROXY_HEADERS=true`. Without permission mode every
-caller sees every document.
+caller sees every document, except that a collection-restricted token gets `403`, because its
+results could not be limited to its collections.
 
 ---
 
@@ -254,5 +255,5 @@ Searches are not recorded in the query log.
 |--------|---------|------|
 | 400 | `bad_request` | Empty or too long question/query, invalid body |
 | 400 | `configuration_error` | `/query` when no LLM could be built (check `LLM_MODEL` and the provider API key; the server log says why) |
-| 403 | `forbidden` | Token without the `query` scope, or a pattern outside its collection restriction |
+| 403 | `forbidden` | Token without the `query` scope, a pattern outside its collection restriction, or a collection-restricted token without permission mode |
 | 500 | `internal_error` | Retrieval or the LLM failed |
