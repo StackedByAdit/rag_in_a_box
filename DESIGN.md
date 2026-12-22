@@ -41,7 +41,7 @@ is planned, the [ROADMAP](ROADMAP.md); for how to extend it, [docs/EXTENDING.md]
 
 | Layer | Choice |
 |---|---|
-| Language, runtime | Scala 3.7, Java 21 |
+| Language, runtime | Scala 3.9 (LTS), Java 21 |
 | HTTP | http4s (Ember server and client), circe |
 | Effects | cats-effect 3 (`IO`, `Resource`, `Supervisor`) |
 | RAG | llm4s 1.1.0 (`llm4s-rag` plus the OpenAI, Anthropic, Voyage and Ollama provider modules) |

@@ -14,7 +14,7 @@ import { defineConfig, devices } from '@playwright/test'
  * `npm run test:e2e:db` starts a throwaway container. See CONTRIBUTING.md.
  *
  * E2E_BACKEND_CMD replaces `sbt -batch run` (run from the repository root), e.g. with
- * `java -jar target/scala-3.7.1/ragbox-assembly.jar`.
+ * `java -jar target/scala-<version>/ragbox-assembly.jar`.
  */
 const stubPort = Number(process.env.E2E_STUB_PORT ?? 18081)
 const backendPort = Number(process.env.E2E_BACKEND_PORT ?? 18080)
