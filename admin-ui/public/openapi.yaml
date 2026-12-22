@@ -2632,8 +2632,9 @@ paths:
       description: |
         Auth: authenticated (any access token). Besides the usual credentials, the token may be
         passed as `?access_token=` because browsers cannot set headers on a WebSocket handshake.
-        Server messages are JSON `{"type", "payload", "timestamp"}` (types include
-        `ingestion_progress`, `stats_update` and heartbeats); client messages are ignored.
+        Server messages are JSON `{"type", "payload", "timestamp"}` (types `ingestion_progress`
+        and `stats_update`) and are sent to administrators only; other clients stay connected and
+        receive just the WebSocket ping. Client messages are ignored.
         A handshake with an `Origin` header must come from the server's own origin or an origin in
         `ALLOWED_ORIGINS` (403 otherwise); clients without `Origin` are unaffected.
       security:

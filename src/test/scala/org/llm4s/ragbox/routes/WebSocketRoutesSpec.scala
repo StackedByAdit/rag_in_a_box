@@ -12,7 +12,9 @@ import org.http4s.websocket.WebSocketFrame
 import org.llm4s.ragbox.config.CorsConfig
 import org.llm4s.ragbox.ingestion.{IngestionEvent, IngestionResult}
 import org.llm4s.ragbox.routes.WebSocketRoutes.BroadcastHub
-import org.llm4s.ragbox.testkit.TestAuth.asAdmin
+import org.llm4s.ragbox.auth.Principal
+import org.llm4s.ragbox.testkit.TestAuth
+import org.llm4s.ragbox.testkit.TestAuth.asPrincipal
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.typelevel.ci.CIStringSyntax
@@ -30,10 +32,10 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
   private type Client = WebSocketTestSupport.ServerSide[IO]
 
   /** Open `/ws` on `hub` the way the server would, without a network connection. */
-  private def connect(hub: BroadcastHub, origin: Option[String] = None): IO[Either[Status, Client]] =
+  private def connect(hub: BroadcastHub, origin: Option[String] = None, principal: Principal = TestAuth.Admin): IO[Either[Status, Client]] =
     for {
       wsb <- WebSocketBuilder2[IO]
-      routes = WebSocketRoutes.routes(wsb, hub, CorsConfig(allowedOrigins = Seq.empty, allowAllOrigins = false)).asAdmin
+      routes = WebSocketRoutes.routes(wsb, hub, CorsConfig(allowedOrigins = Seq.empty, allowAllOrigins = false)).asPrincipal(principal)
       req = Request[IO](Method.GET, uri"/ws").putHeaders(Header.Raw(ci"Host", "ragbox.example"))
       response <- routes.orNotFound.run(origin.fold(req)(o => req.putHeaders(Header.Raw(ci"Origin", o))))
     } yield WebSocketTestSupport.serverSide(wsb, response).toRight(response.status)
@@ -48,8 +50,8 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
       hub <- BroadcastHub.create
       client <- connect(hub).map(_.toOption.get)
       subscribed <- hub.subscriberCount
-      _ <- hub.broadcast(WebSocketRoutes.statsUpdate(3, 30, 1))
-      _ <- hub.broadcast(WebSocketRoutes.documentEvent("document_deleted", "doc-1"))
+      _ <- hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(3, 30, 1))
+      _ <- hub.broadcastToAdmins(WebSocketRoutes.documentEvent("document_deleted", "doc-1"))
       frames <- client.send.take(2).compile.toList.timeout(5.seconds)
     } yield {
       subscribed shouldBe 1
@@ -61,17 +63,40 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
     }).unsafeRunSync()
   }
 
-  it should "deliver each broadcast to every connected client" in {
+  it should "deliver each broadcast to every connected administrator" in {
     (for {
       hub <- BroadcastHub.create
       a <- connect(hub).map(_.toOption.get)
       b <- connect(hub).map(_.toOption.get)
-      _ <- hub.broadcast(WebSocketRoutes.ingestionProgress("docs", "running", 0.5))
+      _ <- hub.broadcastToAdmins(WebSocketRoutes.ingestionProgress("docs", "running", 0.5))
       fromA <- a.send.head.compile.lastOrError.timeout(5.seconds)
       fromB <- b.send.head.compile.lastOrError.timeout(5.seconds)
     } yield {
       text(fromA) shouldBe text(fromB)
       text(fromA) should include("ingestion_progress")
+    }).unsafeRunSync()
+  }
+
+  it should "send ingestion events and statistics to administrators only" in {
+    val messages = List(
+      WebSocketRoutes.ingestionProgress("docs", "failed", 1.0, Some("/srv/docs: permission denied")),
+      WebSocketRoutes.statsUpdate(3, 30, 1),
+      WebSocketRoutes.documentEvent("document_deleted", "doc-1")
+    )
+    (for {
+      hub <- BroadcastHub.create
+      admin <- connect(hub).map(_.toOption.get)
+      others <- List(TestAuth.user("bob"), TestAuth.token(Set("documents:read")))
+        .foldLeft(IO.pure(List.empty[Client]))((acc, p) => acc.flatMap(cs => connect(hub, principal = p).map(_.toOption.get :: cs)))
+      connected <- hub.subscriberCount
+      _ <- messages.traverse_(hub.broadcastToAdmins)
+      toAdmin <- admin.send.take(3).compile.toList.timeout(5.seconds)
+      toOthers <- others.foldLeft(IO.pure(List.empty[WebSocketFrame]))((acc, c) =>
+        acc.flatMap(fs => c.send.interruptAfter(300.millis).compile.toList.map(fs ++ _)))
+    } yield {
+      connected shouldBe 3
+      toAdmin should have size 3
+      toOthers shouldBe empty
     }).unsafeRunSync()
   }
 
@@ -81,14 +106,14 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
       ended <- connect(hub).map(_.toOption.get)
       closed <- connect(hub).map(_.toOption.get)
       both <- hub.subscriberCount
-      _ <- hub.broadcast(WebSocketRoutes.statsUpdate(1, 1, 1))
+      _ <- hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(1, 1, 1))
       _ <- ended.send.take(1).compile.drain.timeout(5.seconds)
       afterEnd <- hub.subscriberCount
       _ <- closed.onClose
       afterClose <- hub.subscriberCount
       // closing an already finished connection is harmless
       _ <- ended.onClose
-      _ <- hub.broadcast(WebSocketRoutes.statsUpdate(2, 2, 2))
+      _ <- hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(2, 2, 2))
     } yield (both, afterEnd, afterClose) shouldBe (2, 1, 0)).unsafeRunSync()
   }
 
@@ -98,7 +123,7 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
       client <- connect(hub).map(_.toOption.get)
       _ <- Stream(WebSocketFrame.Text("""{"type":"subscribe"}"""), WebSocketFrame.Text("garbage"))
         .covary[IO].through(client.receive).compile.drain.timeout(5.seconds)
-      _ <- hub.broadcast(WebSocketRoutes.statsUpdate(1, 1, 1))
+      _ <- hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(1, 1, 1))
       frame <- client.send.head.compile.lastOrError.timeout(5.seconds)
     } yield text(frame) should include("stats_update")).unsafeRunSync()
   }
@@ -108,7 +133,7 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
     (for {
       hub <- BroadcastHub.create
       slow <- connect(hub).map(_.toOption.get)
-      _ <- (1 to total).toList.traverse_(i => hub.broadcast(WebSocketRoutes.statsUpdate(i, 0, 0))).timeout(5.seconds)
+      _ <- (1 to total).toList.traverse_(i => hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(i, 0, 0))).timeout(5.seconds)
       buffered <- slow.send.take(WebSocketRoutes.ClientBufferSize.toLong).compile.toList.timeout(5.seconds)
     } yield {
       val counts = buffered.map(f => parse(text(f)).toOption.get.hcursor.downField("payload").get[Int]("documentCount").toOption.get)
@@ -119,10 +144,10 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
     (for {
       hub <- BroadcastHub.create
       client <- connect(hub).map(_.toOption.get)
-      _ <- (1 to total).toList.traverse_(i => hub.broadcast(WebSocketRoutes.statsUpdate(i, 0, 0)))
+      _ <- (1 to total).toList.traverse_(i => hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(i, 0, 0)))
       // one connection: a new message is broadcast once the buffered ones have been sent
       frames <- client.send.zipWithIndex
-        .evalTap { case (_, i) => if (i == WebSocketRoutes.ClientBufferSize - 1L) hub.broadcast(WebSocketRoutes.statsUpdate(-1, 0, 0)) else IO.unit }
+        .evalTap { case (_, i) => if (i == WebSocketRoutes.ClientBufferSize - 1L) hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(-1, 0, 0)) else IO.unit }
         .map(_._1)
         .take(WebSocketRoutes.ClientBufferSize + 1L)
         .compile.toList.timeout(5.seconds)
@@ -146,8 +171,8 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
     (for {
       hub <- BroadcastHub.create
       q <- Queue.bounded[IO, WebSocketFrame](4)
-      token <- hub.subscribe(q)
-      _ <- hub.broadcast(WebSocketRoutes.statsUpdate(1, 2, 3))
+      token <- hub.subscribe(q, isAdmin = true)
+      _ <- hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(1, 2, 3))
       received <- q.tryTake
       _ <- hub.unsubscribe(token)
       count <- hub.subscriberCount
@@ -161,8 +186,8 @@ class WebSocketRoutesSpec extends AnyFlatSpec with Matchers {
     (for {
       hub <- BroadcastHub.create
       q <- Queue.bounded[IO, WebSocketFrame](1)
-      _ <- hub.subscribe(q)
-      _ <- (1 to 10).toList.traverse_(i => hub.broadcast(WebSocketRoutes.statsUpdate(i, 0, 0))).timeout(5.seconds)
+      _ <- hub.subscribe(q, isAdmin = true)
+      _ <- (1 to 10).toList.traverse_(i => hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(i, 0, 0))).timeout(5.seconds)
       size <- q.size
     } yield size shouldBe 1).unsafeRunSync()
   }

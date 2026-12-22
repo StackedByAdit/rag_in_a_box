@@ -202,12 +202,12 @@ object RagboxApp {
       )
     }
 
-  /** Publish ingestion progress, and fresh stats when a run ends, to WebSocket clients. */
+  /** Publish ingestion progress, and fresh stats when a run ends, to the administrators' WebSocket clients. */
   private def broadcastIngestion(hub: BroadcastHub, ragService: RAGService)(event: IngestionEvent): IO[Unit] =
-    hub.broadcast(WebSocketRoutes.ingestionProgress(event)) *>
+    hub.broadcastToAdmins(WebSocketRoutes.ingestionProgress(event)) *>
       (if (event.status == "running") IO.unit
        else ragService.getStats.flatMap { stats =>
-         hub.broadcast(WebSocketRoutes.statsUpdate(stats.documentCount, stats.chunkCount, stats.collections.size))
+         hub.broadcastToAdmins(WebSocketRoutes.statsUpdate(stats.documentCount, stats.chunkCount, stats.collections.size))
        })
 
   /** In oauth mode: session registry, token validator, claim mapper and OIDC service. */

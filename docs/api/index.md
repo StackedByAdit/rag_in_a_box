@@ -186,7 +186,7 @@ in those collections (and their descendants), and may only query patterns inside
 | | [`/api/v1/principals/**`](/api/permissions#principals) | Admin | Users and groups for permissions (permission mode) |
 | | [`/api/v1/collections/**`](/api/permissions#collections) | Mixed | Collections and their permissions (permission mode) |
 | GET | [`/metrics`](/api/health#metrics) | Admin | Prometheus metrics (default when `METRICS_ENABLED=true`) |
-| GET | [`/ws`](/api/websocket) | Authenticated | WebSocket updates |
+| GET | [`/ws`](/api/websocket) | Authenticated | WebSocket updates (messages go to administrators only) |
 
 ## Errors
 

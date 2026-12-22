@@ -301,7 +301,8 @@ sessions and login states are removed periodically.
 
 ## WebSocket
 
-`GET /ws` streams `ingestion_progress` and `stats_update` messages. It needs the same
+`GET /ws` streams `ingestion_progress` and `stats_update` messages to administrators (other
+clients may connect but receive no messages). It needs the same
 authentication as the API: the session cookie works in oauth mode; otherwise pass the JWT, API
 key or access token as `?access_token=` (only accepted on `/ws`).
 
