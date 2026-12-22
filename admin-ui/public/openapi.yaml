@@ -296,7 +296,7 @@ paths:
     delete:
       tags: [Auth]
       summary: Delete a user
-      description: "Auth: admin. The user's JWTs stop working immediately."
+      description: "Auth: admin. The user's JWTs stop working immediately. 409 for the last administrator, who cannot be deleted."
       parameters:
         - $ref: '#/components/parameters/UserId'
       responses:
@@ -308,6 +308,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/v1/users/{id}/password:
     put:

@@ -201,6 +201,12 @@ DELETE /api/v1/users/{id}
 **Auth:** Admin. **204 No Content**, or **404** when the user does not exist. The user's
 JWTs stop working immediately.
 
+**409 Conflict** for the last administrator: create another one first.
+
+```json
+{ "error": "conflict", "message": "The last administrator cannot be deleted" }
+```
+
 ---
 
 ## Reset Password {#reset-password}

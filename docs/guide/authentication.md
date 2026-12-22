@@ -267,7 +267,7 @@ curl -X PUT "http://localhost:8080/api/v1/users/2/password" \
 curl -X DELETE "http://localhost:8080/api/v1/users/2" -H "Authorization: Bearer admin-jwt-token"
 ```
 
-Non-administrators get `403 Forbidden`.
+Non-administrators get `403 Forbidden`. The last administrator cannot be deleted (`409 Conflict`).
 
 ### JWT Details
 

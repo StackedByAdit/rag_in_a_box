@@ -236,7 +236,7 @@ object AuthRoutes {
    *  - `PUT    /api/v1/auth/password`           - change own password (password logins)
    *  - `POST   /api/v1/users`                   - create a user (admin)
    *  - `GET    /api/v1/users`                   - list users (admin)
-   *  - `DELETE /api/v1/users/{id}`              - delete a user (admin)
+   *  - `DELETE /api/v1/users/{id}`              - delete a user (admin); 409 for the last administrator
    *  - `PUT    /api/v1/users/{id}/password`     - reset a password (admin)
    */
   def routes(authService: AuthService, userRegistry: UserRegistry): AuthedRoutes[Principal, IO] =

@@ -2,6 +2,7 @@ package org.llm4s.ragbox.auth
 
 import cats.effect.IO
 import org.llm4s.ragbox.db.ConnectionPool
+import org.llm4s.ragbox.service.ConflictError
 
 import java.sql.{ResultSet, Timestamp}
 import java.time.Instant
@@ -141,11 +142,20 @@ class UserRegistry(dataSource: DataSource) {
   }
 
   /**
-   * Delete user.
+   * Delete user. Fails with a [[ConflictError]] for the last administrator.
    */
-  def delete(id: Int): IO[Boolean] = ConnectionPool.withConnection(dataSource) { connection =>
-    val sql = "DELETE FROM users WHERE id = ?"
-    val stmt = connection.prepareStatement(sql)
+  def delete(id: Int): IO[Boolean] = ConnectionPool.withTransaction(dataSource) { connection =>
+    // Locks every administrator, in one order, so that of two deletes at once the second one
+    // waits for the first and then sees who is left
+    val lock = connection.createStatement()
+    try {
+      val rs = lock.executeQuery("SELECT id FROM users WHERE lower(role) = 'admin' ORDER BY id FOR UPDATE")
+      val admins = Iterator.continually(rs).takeWhile(_.next()).map(_.getInt(1)).toList
+      if (admins == List(id)) throw ConflictError("The last administrator cannot be deleted")
+    } finally {
+      lock.close()
+    }
+    val stmt = connection.prepareStatement("DELETE FROM users WHERE id = ?")
     try {
       stmt.setInt(1, id)
       stmt.executeUpdate() > 0

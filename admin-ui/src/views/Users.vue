@@ -109,6 +109,8 @@ async function handleDelete() {
     deleteDialog.value = false
     await loadUsers()
   } catch (e) {
+    // The error is shown on the page, behind the dialog
+    deleteDialog.value = false
     error.value = getErrorMessage(e)
   } finally {
     deleteLoading.value = false

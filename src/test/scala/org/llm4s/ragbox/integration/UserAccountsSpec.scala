@@ -124,4 +124,51 @@ class UserAccountsSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       }
     }.unsafeRunSync()
   }
+
+  // ---------------------------------------------------------------- last admin (#88)
+
+  "Deleting the last administrator" should "be refused with 409" in withContainers { pg =>
+    withApp(freshDatabase(pg)) { (http, app) =>
+      for {
+        token <- login(http, "admin", AdminPassword)
+        admin <- app.userRegistry.getByUsername("admin").map(_.get)
+        bob <- app.authService.createUser("bob", "bob-password-123", UserRole.User).map(_.toOption.get)
+        second <- app.authService.createUser("second", "second-password", UserRole.Admin).map(_.toOption.get)
+        delete = (id: Int) => json(http, request(Method.DELETE, s"/api/v1/users/$id", token))
+        otherAdmin <- delete(second.id)
+        lastAdmin <- delete(admin.id)
+        user <- delete(bob.id)
+        unknown <- delete(99999)
+        still <- me(http, token)
+      } yield {
+        otherAdmin._1 shouldBe Status.NoContent
+        lastAdmin._1 shouldBe Status.Conflict
+        lastAdmin._2.hcursor.get[String]("error") shouldBe Right("conflict")
+        lastAdmin._2.hcursor.get[String]("message") shouldBe Right("The last administrator cannot be deleted")
+        user._1 shouldBe Status.NoContent
+        unknown._1 shouldBe Status.NotFound
+        still shouldBe Status.Ok
+      }
+    }
+  }
+
+  it should "be refused when the administrators are all deleted at once" in withContainers { pg =>
+    pool(freshDatabase(pg)).use { ds =>
+      UserRegistry(ds).flatMap { registry =>
+        (1 to Rounds).toList.traverse_ { round =>
+          for {
+            _ <- execute(ds, "TRUNCATE users CASCADE")
+            admins <- (1 to (2 + round % 3)).toList.traverse(i => registry.create(s"admin-$i", "hash", UserRole.Admin))
+            // Half the rounds in the opposite order, so the deletes also start from different rows
+            results <- together((if (round % 2 == 0) admins else admins.reverse).map(a => registry.delete(a.id).attempt))
+            left <- registry.list()
+          } yield withClue(s"round $round: ") {
+            left should have size 1
+            results.count(_ == Right(true)) shouldBe admins.size - 1
+            results.collect { case Left(e) => e } should matchPattern { case List(ConflictError(_)) => }
+          }
+        }
+      }
+    }.unsafeRunSync()
+  }
 }
