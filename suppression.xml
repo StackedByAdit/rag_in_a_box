@@ -20,4 +20,15 @@
         </suppress>
     -->
 
+    <suppress>
+        <notes>
+            False positive: the flaw is in the build cache of the Kotlin Gradle plugin (GHSA-r937-wjx7-w2jp
+            names only kotlin-gradle-plugin). NVD lists it for all of Kotlin before 2.4.20, so the
+            runtime libraries, which contain no build tooling, match too.
+            Review by: 2027-06-22
+        </notes>
+        <packageUrl regex="true">^pkg:maven/org\.jetbrains\.kotlin/kotlin-(stdlib|stdlib-common|stdlib-jdk7|stdlib-jdk8|reflect)@.*$</packageUrl>
+        <cve>CVE-2026-53914</cve>
+    </suppress>
+
 </suppressions>

@@ -7,8 +7,9 @@ on:
     branches: [main]
 
 jobs:
-  # OWASP dependency check. Blocking: fails the build on any dependency with a
-  # CVSS score >= 9 that is not suppressed in suppression.xml.
+  # OWASP dependency check of the npm and Python packages and the runtime jars.
+  # Blocking: fails the build on any dependency with a CVSS score >= 9 that is
+  # not suppressed in suppression.xml.
   security-scan:
     name: Security Scan
     runs-on: ubuntu-latest
@@ -19,10 +20,29 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'sbt'
+
+      - name: Setup sbt
+        uses: sbt/setup-sbt@v1
+
+      # The repository holds no jars, so put the runtime ones (not the test ones) where the scan finds them
+      - name: Stage the runtime jars
+        run: |
+          set -euo pipefail
+          mkdir -p target/runtime-jars
+          sbt -batch "export Runtime/managedClasspath" | grep '^/' | tr ':' '\n' | xargs cp -t target/runtime-jars
+
       - name: Run dependency check
         # Pinned to a commit: the action's only release tags date from 2021
         uses: dependency-check/Dependency-Check_Action@1e54355a8b4c8abaa8cc7d0b70aa655a3bb15a6c # main @ 2025-12-10
         id: depcheck
+        env:
+          JAVA_HOME: /opt/jdk # the container's own Java, instead of the path setup-java exported
         with:
           project: 'rag-in-a-box'
           path: '.'
@@ -32,6 +52,18 @@ jobs:
             --suppression suppression.xml
             --failOnCVSS 9
             --enableExperimental
+            --format JSON
+
+      # Without this, a scan that no longer sees the jars would pass
+      - name: Check that the report covers every runtime jar
+        run: |
+          set -euo pipefail
+          jq -r '.dependencies[] | .fileName, .relatedDependencies[]?.fileName' \
+            reports/dependency-check-report.json | sort -u > /tmp/scanned.txt
+          ls target/runtime-jars | sort > /tmp/staged.txt
+          missing=$(comm -23 /tmp/staged.txt /tmp/scanned.txt)
+          if [ -n "$missing" ]; then echo "Not scanned:"; echo "$missing"; exit 1; fi
+          echo "All $(wc -l < /tmp/staged.txt) runtime jars scanned:"; cat /tmp/staged.txt
 
       - name: Upload SARIF report
         uses: github/codeql-action/upload-sarif@v4
