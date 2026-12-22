@@ -93,7 +93,7 @@ no delay for load balancers in the server; the Kubernetes deployments have a `pr
    username; client IPs come from `X-Forwarded-For` only for `RATE_LIMIT_TRUSTED_PROXIES`.
 6. **Error handling** (`routes/ErrorHandling`), around all routes: body decode failures → 400
    (`details` names the field), wrong media type → 415, typed `ServiceError`s
-   (`InvalidRequestError` 400, `NotFoundError` 404, `ConflictError` 409, `LlmUnavailableError`
+   (`InvalidRequestError` 400, `ForbiddenError` 403, `NotFoundError` 404, `ConflictError` 409, `LlmUnavailableError`
    400 `configuration_error`), anything else → a generic 500 whose cause is logged, never
    returned. Query parameters are validated by `routes/Params` (400 naming the parameter;
    paging clamped).
@@ -135,8 +135,11 @@ group members administrators. Provider presets: Google, Azure AD, Okta, Keycloak
 - `requireAdmin`; `adminOnlyWhen(rule)` for whole groups (`/principals`, `/ingest`,
   `/visibility`, `/analytics`, `/experiments`) or for every mutating request in a group
   (`/collections`, `/config`, runtime-config history);
-- `requireScope` / `scopeForPaths` for access-token scopes (`documents:read`,
-  `documents:write`, `sync:read`, `sync:write`, `query`, `admin`);
+- `requireScope` for access-token scopes (`documents:read`, `documents:write`, `sync:read`,
+  `sync:write`, `query`, `admin`);
+- `retrievalPaths` for the groups that retrieve content (query, search, chat): the `query` scope,
+  and 403 for a collection-restricted token without permission mode
+  (`RAGService.requireRetrieval`, which the retrieval methods check too);
 - `requireIngester` (sync: admin, or a token with the sync scope);
 - `requireCollection` / `requirePattern` for collection-restricted tokens.
 

@@ -22,7 +22,9 @@ history (`RAG_CHAT_HISTORY_MESSAGES`, default 10).
 ---
 
 **Auth (all endpoints):** Authenticated; access tokens need the `query` scope and may only
-use collection patterns inside their restriction. Every session belongs to the principal that
+use collection patterns inside their restriction. Without
+[permission mode](/guide/permissions) a collection-restricted token gets `403` from every chat
+endpoint. Every session belongs to the principal that
 created it: only that principal and administrators can list, read, change, delete, post to or
 rate it. Other callers get `404` (session ids are not confirmed to exist).
 

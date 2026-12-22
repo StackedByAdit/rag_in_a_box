@@ -3,7 +3,7 @@ package org.llm4s.ragbox.routes
 import cats.effect.IO
 import io.circe.syntax._
 import org.http4s._
-import org.llm4s.ragbox.auth.{PermissionContext, Principal, TokenScope}
+import org.llm4s.ragbox.auth.{PermissionContext, Principal}
 import org.http4s.circe._
 import org.http4s.circe.CirceEntityCodec._
 import org.http4s.dsl.io._
@@ -31,7 +31,7 @@ object QueryRoutes {
 
   def routes(ragService: RAGService, queryLogRegistry: QueryLogRegistryBase, config: Option[AppConfig] = None, experimentService: Option[ExperimentService] = None): AuthedRoutes[Principal, IO] =
     // Access tokens need the `query` scope, and may only query collections they are restricted to
-    Authz.scopeForPaths(TokenScope.Query, "/api/v1/query", "/api/v1/search")(AuthedRoutes.of[Principal, IO] {
+    Authz.retrievalPaths(ragService, "/api/v1/query", "/api/v1/search")(AuthedRoutes.of[Principal, IO] {
 
     // POST /api/v1/query - Search and generate answer
     // Supports permission-aware queries when SearchIndex is available

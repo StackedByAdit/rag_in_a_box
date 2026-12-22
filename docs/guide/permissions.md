@@ -23,8 +23,9 @@ When permissions are enabled, search results are automatically filtered to only 
 
 Permission mode needs the PostgreSQL search index with its permission schema (llm4s
 `PgSearchIndex`). It is initialised at startup; if that fails the server logs a warning and runs
-without permissions (queries ignore them and the `/principals` and collection-permission
-endpoints are not mounted). Set `PERMISSIONS_REQUIRED=true` to make startup fail instead.
+without permissions (queries ignore them, the `/principals` and collection-permission
+endpoints are not mounted, and access tokens restricted to collections get `403` from search,
+query and chat). Set `PERMISSIONS_REQUIRED=true` to make startup fail instead.
 
 {: .note }
 Managing principals, creating and deleting collections and changing their permissions are

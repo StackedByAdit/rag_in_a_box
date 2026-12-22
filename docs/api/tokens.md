@@ -254,3 +254,13 @@ For queries the message is `Access token is restricted to collections ...; patte
 
 A collection-restricted token cannot query all collections (`*`): pass a `collection` inside
 its restriction (e.g. `confluence` or `confluence/**`).
+
+**403 Forbidden**: search, query or chat with a collection-restricted token on a server without
+[permission mode](/guide/permissions), where results cannot be limited to collections
+
+```json
+{
+  "error": "forbidden",
+  "message": "Access tokens restricted to collections cannot search, query or chat on this server: it runs without permission mode, so results cannot be limited to those collections"
+}
+```

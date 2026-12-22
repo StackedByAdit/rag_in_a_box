@@ -14,6 +14,9 @@ sealed abstract class ServiceError(msg: String) extends RuntimeException(msg) wi
 /** The request is invalid, such as a malformed collection path or pattern (400). */
 final case class InvalidRequestError(message: String) extends ServiceError(message)
 
+/** The caller may not do what the request asks (403). */
+final case class ForbiddenError(message: String) extends ServiceError(message)
+
 /** What the request names does not exist (404). */
 final case class NotFoundError(message: String) extends ServiceError(message)
 

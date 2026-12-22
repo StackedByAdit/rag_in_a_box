@@ -33,7 +33,8 @@ info:
       tokens, and everyone in open mode without an API key.
 
     Non-admin principals only see the collections their permissions (and, for access tokens,
-    their collection restriction) allow.
+    their collection restriction) allow. Without permission mode, search, query and chat answer
+    403 to an access token restricted to collections.
 
     ## Errors
 
@@ -898,7 +899,8 @@ paths:
       tags: [Query]
       summary: Answer a question from the indexed documents
       description: |
-        Auth: authenticated; access tokens need `query` and may only query their collections.
+        Auth: authenticated; access tokens need `query` and may only query their collections
+        (403 for a collection-restricted token without permission mode).
         Retrieval is filtered by the principal's collection permissions. While an experiment is
         running, the query may be assigned to its variant configuration. The response's
         `queryId` identifies the query log entry, for `POST /feedback`.
@@ -958,7 +960,7 @@ paths:
     post:
       tags: [Query]
       summary: Retrieve matching chunks without generating an answer
-      description: "Auth: authenticated; access tokens need `query` and may only search their collections."
+      description: "Auth: authenticated; access tokens need `query` and may only search their collections (403 for a collection-restricted token without permission mode)."
       requestBody:
         required: true
         content:
@@ -1079,6 +1081,8 @@ paths:
                 $ref: '#/components/schemas/ChatSessionDetailResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     put:
@@ -1117,6 +1121,8 @@ paths:
                 $ref: '#/components/schemas/OperationResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -1229,6 +1235,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -2798,7 +2806,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     Forbidden:
-      description: Authenticated, but not allowed (not an admin, missing token scope, or collection not allowed)
+      description: Authenticated, but not allowed (not an admin, missing token scope, collection not allowed, or a collection-restricted token's search, query or chat without permission mode)
       content:
         application/json:
           schema:

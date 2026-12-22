@@ -11,7 +11,7 @@ import org.http4s.headers.Authorization
 import org.http4s.server.websocket.WebSocketBuilder2
 import org.llm4s.ragbox.RagboxApp
 import org.llm4s.ragbox.config.{AuthConfig, AuthMode, BasicAuthConfig, DatabaseConfig, SecurityConfig}
-import org.llm4s.ragbox.testkit.PgVectorFixture
+import org.llm4s.ragbox.testkit.{FakeLLM, PgVectorFixture}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.typelevel.ci.CIStringSyntax
@@ -48,13 +48,13 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
     def status(req: Request[IO]): IO[Status] = app.run(req).map(_.status)
   }
 
-  private def withFixture[A](trusted: Boolean = false, permissions: Boolean = true)(test: Fixture => IO[A]): A =
+  private def withFixture[A](trusted: Boolean = false, permissions: Boolean = true, llm: Option[FakeLLM] = None)(test: Fixture => IO[A]): A =
     withContainers { pg =>
       val db = freshDatabase(pg)
       (for {
         ds <- pool(db)
-        rag <- if (permissions) permissionService(db) else plainService(db)
-        app <- RagboxApp.resource(testConfig(db).copy(security = security(trusted)), ds, rag)
+        rag <- if (permissions) permissionService(db, llm = llm) else plainService(db, llm = llm)
+        app <- RagboxApp.resource(testConfig(db, llm).copy(security = security(trusted)), ds, rag)
       } yield app).use { ragbox =>
         for {
           wsb <- WebSocketBuilder2[IO]
@@ -469,6 +469,87 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
       adminHidden.toSet shouldBe Set(Status.Ok)
     }
   }
+
+  // ------------------------------------------------------------ collection-restricted tokens (#118)
+
+  /**
+   * Search, query and chat, streamed or not, over collection `a` as `token`: each one's status and
+   * body. `a` and `b` hold one document each. The chat session is the token's own, stored directly
+   * so that it exists even where the token may not create one.
+   */
+  private def retrieveFromA(f: Fixture, token: String): IO[List[(String, Status, String)]] = {
+    val question = "solar panels sunlight electricity"
+    val query = Json.obj("question" -> question.asJson, "collection" -> "a".asJson)
+    val message = Json.obj("content" -> question.asJson)
+    for {
+      _ <- List("a", "b").traverse_(c => f.status(asAdmin(put(s"/api/v1/documents/doc-$c", Json.obj(
+        "content" -> s"Photovoltaic solar panels convert sunlight into electricity (only in $c).".asJson,
+        "collection" -> c.asJson)))).map(_ shouldBe Status.Created))
+      owner <- f.run(as(token)(get("/api/v1/auth/me"))).map(_._2.hcursor.get[String]("id").toOption.get)
+      _ <- connect(f.db).use(conn => IO.blocking(Using.resource(conn.createStatement())(_.execute(
+        s"INSERT INTO chat_sessions (id, title, collection_pattern, message_count, is_archived, owner_id) VALUES ('chat-a', 't', 'a', 0, FALSE, '$owner')"
+      ))))
+      answers <- List(
+        post("/api/v1/search", Json.obj("query" -> question.asJson, "collection" -> "a".asJson)),
+        post("/api/v1/query", query),
+        post("/api/v1/query/stream", query),
+        post("/api/v1/chat/sessions/chat-a/messages", message),
+        post("/api/v1/chat/sessions/chat-a/messages/stream", message)
+      ).traverse(r => f.app.run(as(token)(r)).flatMap(resp => resp.bodyText.compile.string.map((r.uri.renderString, resp.status, _))))
+    } yield answers
+  }
+
+  private val queryA = Seq("scopes" -> List("query").asJson, "collections" -> List("a").asJson)
+
+  "A collection-restricted token" should "be refused search, query and chat without permission mode" in {
+    val llm = FakeLLM()
+    withFixture(permissions = false, llm = Some(llm)) { f =>
+      for {
+        token <- tokenFor(f, queryA*)
+        answers <- retrieveFromA(f, token)
+        messages <- f.run(asAdmin(get("/api/v1/chat/sessions/chat-a")))
+      } yield {
+        answers.filterNot(_._2 == Status.Forbidden) shouldBe empty
+        answers.foreach { case (_, _, body) =>
+          val error = io.circe.parser.parse(body).toOption.get.hcursor
+          error.get[String]("error") shouldBe Right("forbidden")
+          error.get[String]("message").toOption.get should include("permission mode")
+        }
+        messages._2.hcursor.downField("messages").values.map(_.size) shouldBe Some(0)
+        llm.requests shouldBe empty
+      }
+    }
+  }
+
+  it should "find only its collections' documents in permission mode" in
+    withFixture(llm = Some(FakeLLM())) { f =>
+      for {
+        _ <- List("a", "b").traverse_(c =>
+          f.status(asAdmin(post("/api/v1/collections", Json.obj("path" -> c.asJson)))).map(_ shouldBe Status.Created))
+        token <- tokenFor(f, queryA*)
+        answers <- retrieveFromA(f, token)
+      } yield answers.foreach { case (path, status, body) =>
+        withClue(s"$path: $body: ") {
+          status shouldBe Status.Ok
+          body should include("only in a")
+          body should not include "only in b"
+        }
+      }
+    }
+
+  "An unrestricted token" should "still search, query and chat over everything without permission mode" in
+    withFixture(permissions = false, llm = Some(FakeLLM())) { f =>
+      for {
+        token <- tokenFor(f, "scopes" -> List("query").asJson)
+        answers <- retrieveFromA(f, token)
+      } yield answers.foreach { case (path, status, body) =>
+        withClue(s"$path: $body: ") {
+          status shouldBe Status.Ok
+          body should include("only in a")
+          body should include("only in b")
+        }
+      }
+    }
 
   // ------------------------------------------------------------ identity headers
 

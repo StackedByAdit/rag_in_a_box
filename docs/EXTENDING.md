@@ -168,8 +168,8 @@ endpoint, to `public` as an `HttpRoutes[IO]`). Notes:
 - `Authz.requireAdmin`, `requireScope`, `requireCollection` / `requirePattern` and
   `adminOnlyWhen` cover the common cases. Access tokens without the `admin` scope are limited
   to an allowlist of paths (`Authz.tokenAllowlist`); extend it if a scoped token should reach
-  your endpoint.
-- Errors: raise a typed `ServiceError` (`InvalidRequestError` → 400, `NotFoundError` → 404,
+  your endpoint. Wrap routes that search, query or chat in `Authz.retrievalPaths`.
+- Errors: raise a typed `ServiceError` (`InvalidRequestError` → 400, `ForbiddenError` → 403, `NotFoundError` → 404,
   `ConflictError` → 409, `LlmUnavailableError` → 400 `configuration_error`) and let
   `ErrorHandling`, which wraps every route in `RagboxApp`, turn it into an `ErrorResponse`
   (`{"error": ..., "message": ..., "details": ...}`). Body decode failures become 400s and any

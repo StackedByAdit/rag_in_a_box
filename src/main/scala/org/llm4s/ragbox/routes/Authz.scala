@@ -6,8 +6,9 @@ import io.circe.syntax._
 import org.http4s._
 import org.http4s.circe._
 import org.http4s.dsl.io._
-import org.llm4s.ragbox.auth.{AuthMethod, Principal}
+import org.llm4s.ragbox.auth.{AuthMethod, Principal, TokenScope}
 import org.llm4s.ragbox.model.ErrorResponse
+import org.llm4s.ragbox.service.RAGService
 
 /**
  * Authorization checks for routes that receive an authenticated [[Principal]].
@@ -86,16 +87,18 @@ object Authz {
     else forbidden(s"Access token is not allowed to use collection '$collection'")
 
   /**
-   * Require `scope` for every request whose path starts with one of `prefixes`, before the
-   * routes run. Use it for route groups that all need the same scope (e.g. chat needs `query`);
-   * the prefixes must belong to `routes` alone, since other requests pass straight through.
+   * For route groups that retrieve content (query, search, chat): every request whose path starts
+   * with one of `prefixes` needs the `query` scope and must pass [[RAGService.requireRetrieval]],
+   * before the routes run. The prefixes must belong to `routes` alone, since other requests pass
+   * straight through.
    */
-  def scopeForPaths(scope: String, prefixes: String*)(routes: AuthedRoutes[Principal, IO]): AuthedRoutes[Principal, IO] =
+  def retrievalPaths(ragService: RAGService, prefixes: String*)(routes: AuthedRoutes[Principal, IO]): AuthedRoutes[Principal, IO] =
     Kleisli { (ar: AuthedRequest[IO, Principal]) =>
       val path = ar.req.pathInfo.renderString
-      if (prefixes.exists(p => path == p || path.startsWith(p + "/")) && !ar.context.hasScope(scope))
-        OptionT.liftF(forbidden(s"Access token is missing the '$scope' scope"))
-      else routes(ar)
+      if (!prefixes.exists(p => path == p || path.startsWith(p + "/"))) routes(ar)
+      else if (!ar.context.hasScope(TokenScope.Query))
+        OptionT.liftF(forbidden(s"Access token is missing the '${TokenScope.Query}' scope"))
+      else OptionT.liftF(ragService.requireRetrieval(ar.context)).flatMap(_ => routes(ar))
     }
 
   /** 403 if a query `pattern` reaches collections outside the principal's restriction. */

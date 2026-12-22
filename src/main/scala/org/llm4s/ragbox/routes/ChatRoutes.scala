@@ -5,7 +5,7 @@ import cats.syntax.all._
 import io.circe.Json
 import io.circe.syntax._
 import org.http4s._
-import org.llm4s.ragbox.auth.{PermissionContext, Principal, TokenScope}
+import org.llm4s.ragbox.auth.{PermissionContext, Principal}
 import org.llm4s.ragbox.validation.InputValidation
 import org.http4s.circe._
 import org.http4s.circe.CirceEntityCodec._
@@ -48,7 +48,7 @@ object ChatRoutes {
     config: Option[AppConfig] = None
   ): AuthedRoutes[Principal, IO] =
     // Access tokens need the `query` scope for chat, and may only chat over their collections
-    Authz.scopeForPaths(TokenScope.Query, "/api/v1/chat")(AuthedRoutes.of[Principal, IO] {
+    Authz.retrievalPaths(ragService, "/api/v1/chat")(AuthedRoutes.of[Principal, IO] {
 
     // ============================================================
     // Session Endpoints
