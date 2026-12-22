@@ -171,4 +171,158 @@ class UserAccountsSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       }
     }.unsafeRunSync()
   }
+
+  // ---------------------------------------------------------------- tokens and passwords (#83)
+
+  "A JWT" should "stop working when its user changes their password" in withContainers { pg =>
+    withApp(freshDatabase(pg)) { (http, _) =>
+      // Without pauses, so the old token, the change and the new token mostly share a second
+      (1 to 5).toList.foldLeftM(AdminPassword) { (password, round) =>
+        val next = s"new-password-$round"
+        for {
+          old <- login(http, "admin", password)
+          other <- login(http, "admin", password)
+          before <- me(http, other)
+          changed <- changePassword(http, old, password, next)
+          afterwards <- List(old, other).traverse(me(http, _))
+          ws <- http.run(Request[IO](Method.GET, Uri.unsafeFromString(s"/ws?access_token=$other"))).map(_.status)
+          fresh <- login(http, "admin", next).flatMap(me(http, _))
+        } yield withClue(s"round $round: ") {
+          before shouldBe Status.Ok
+          changed shouldBe Status.Ok
+          afterwards shouldBe List.fill(2)(Status.Unauthorized)
+          ws shouldBe Status.Unauthorized
+          fresh shouldBe Status.Ok
+          next
+        }
+      }
+    }
+  }
+
+  it should "stop working when an administrator resets the password, unlike an access token" in withContainers { pg =>
+    withApp(freshDatabase(pg)) { (http, app) =>
+      for {
+        admin <- login(http, "admin", AdminPassword)
+        bob <- app.authService.createUser("bob", "bob-password-123", UserRole.User).map(_.toOption.get)
+        old <- login(http, "bob", "bob-password-123")
+        rat <- app.tokenRegistry.create("bob's", Set("query"), None, Some(bob.id), None).map(_._2)
+        before <- me(http, old)
+        reset <- json(http, request(Method.PUT, s"/api/v1/users/${bob.id}/password", admin, Json.obj("password" -> "bob-password-456".asJson)))
+        after <- json(http, request(Method.GET, "/api/v1/auth/me", old))
+        fresh <- login(http, "bob", "bob-password-456").flatMap(me(http, _))
+        accessToken <- me(http, rat)
+        adminStill <- me(http, admin)
+      } yield {
+        before shouldBe Status.Ok
+        reset._1 shouldBe Status.Ok
+        after._1 shouldBe Status.Unauthorized
+        fresh shouldBe Status.Ok
+        accessToken shouldBe Status.Ok
+        adminStill shouldBe Status.Ok
+      }
+    }
+  }
+
+  /** A token as issued by servers before #83: without the claim about the password. */
+  private def previousVersionToken(userId: Int, issuedAt: Instant): String = {
+    val iat = issuedAt.getEpochSecond
+    def b64(bytes: Array[Byte]) = Base64.getUrlEncoder.withoutPadding().encodeToString(bytes)
+    val payload = Json.obj(
+      "sub" -> userId.toString.asJson, "username" -> "admin".asJson, "role" -> "admin".asJson,
+      "exp" -> (iat + 3600).asJson, "iat" -> iat.asJson,
+      "iss" -> auth.jwtIssuer.asJson, "aud" -> auth.jwtAudience.asJson
+    )
+    val data = Seq("""{"alg":"HS256","typ":"JWT"}""", payload.noSpaces)
+      .map(s => b64(s.getBytes(StandardCharsets.UTF_8))).mkString(".")
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(new SecretKeySpec(auth.jwtSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"))
+    s"$data.${b64(mac.doFinal(data.getBytes(StandardCharsets.UTF_8)))}"
+  }
+
+  it should "keep working after an upgrade until the user's next password change" in withContainers { pg =>
+    withApp(freshDatabase(pg)) { (http, app) =>
+      for {
+        admin <- app.userRegistry.getByUsername("admin").map(_.get)
+        old = previousVersionToken(admin.id, Instant.now().minusSeconds(60))
+        upgraded <- me(http, old)
+        token <- login(http, "admin", AdminPassword)
+        _ <- changePassword(http, token, AdminPassword, "new-password-123")
+        changed <- me(http, old)
+        // Issued by a server of the previous version, still running during a rolling deploy
+        rolling <- me(http, previousVersionToken(admin.id, Instant.now()))
+      } yield {
+        upgraded shouldBe Status.Ok
+        changed shouldBe Status.Unauthorized
+        rolling shouldBe Status.Ok
+      }
+    }
+  }
+
+  it should "keep working when a login only upgrades the password's hash" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    withApp(db) { (http, app) =>
+      for {
+        admin <- app.userRegistry.getByUsername("admin").map(_.get)
+        // As stored by a server configured with fewer iterations
+        _ <- connect(db).use(conn => IO.blocking(Using.resource(conn.createStatement())(
+          _.execute(s"UPDATE users SET password_hash = '${PasswordHashing.hash(AdminPassword, 10)}'"))))
+        token = app.authService.generateToken(admin)
+        _ <- login(http, "admin", AdminPassword)
+        upgraded <- app.userRegistry.getById(admin.id).map(_.get.passwordHash)
+        still <- me(http, token)
+      } yield {
+        PasswordHashing.needsRehash(upgraded, auth.passwordHashIterations) shouldBe false
+        still shouldBe Status.Ok
+      }
+    }
+  }
+
+  "A password reset" should "stand when the old password is used at the same moment" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    pool(db).use { ds =>
+      for {
+        registry <- UserRegistry(ds)
+        service <- AuthService(registry, auth)
+        user <- service.createUser("bob", "old-password-123", UserRole.User).map(_.toOption.get)
+        _ <- (1 to Rounds).toList.traverse_ { round =>
+          for {
+            // A weak hash, so that the login also upgrades it
+            _ <- registry.updatePassword(user.id, PasswordHashing.hash("old-password-123", 900))
+            logins <- together(List(
+              service.resetPassword(user.id, "reset-password-123").as(None),
+              service.changePassword(user.id, "old-password-123", "other-password-123").as(None),
+              service.authenticate("bob", "old-password-123").map(Some(_))
+            ))
+            current <- registry.getById(user.id).map(_.get)
+            reset <- service.authenticate("bob", "reset-password-123")
+          } yield withClue(s"round $round: ") {
+            reset shouldBe a[AuthResult.Success]
+            logins.flatten.collect { case AuthResult.Success(_, token) => service.validateToken(token) }.foreach {
+              case valid: TokenValidationResult.Valid => valid.isForCurrentPassword(current) shouldBe false
+              case other => fail(s"unexpected: $other")
+            }
+          }
+        }
+      } yield ()
+    }.unsafeRunSync()
+  }
+
+  "The old default admin password" should "be replaced by one of several servers starting together" in withContainers { pg =>
+    pool(freshDatabase(pg)).use { ds =>
+      LogCapture.of(classOf[AuthService]).use { logs =>
+        for {
+          registry <- UserRegistry(ds)
+          _ <- registry.create("admin", PasswordHashing.hash("admin", 1000), UserRole.Admin)
+          services <- together((1 to 6).toList.map { i =>
+            AuthService(registry, auth.copy(basic = BasicAuthConfig("admin", Some(s"$AdminPassword-$i"))))
+          })
+          works <- (1 to 6).toList.traverse(i => services.head.authenticate("admin", s"$AdminPassword-$i"))
+          logged <- logs.messages
+        } yield {
+          works.count(_.isInstanceOf[AuthResult.Success]) shouldBe 1
+          logged.count(_.contains("has been reset to ADMIN_PASSWORD")) shouldBe 1
+        }
+      }
+    }.unsafeRunSync()
+  }
 }

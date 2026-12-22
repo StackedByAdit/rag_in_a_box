@@ -55,7 +55,7 @@ class AuthRoutesSpec extends AnyFlatSpec with Matchers {
       exists
     }
 
-    override def updatePassword(id: Int, passwordHash: String) = IO {
+    override def updatePassword(id: Int, passwordHash: String, expectedHash: Option[String]) = IO {
       users.values.find(_.id == id) match {
         case Some(user) =>
           users = users + (user.username -> user.copy(passwordHash = passwordHash))

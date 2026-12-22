@@ -59,7 +59,8 @@ import java.security.MessageDigest
  * @param validateAccessToken validates a `rat_` token (and records its last use)
  * @param validateJwt         checks a JWT's signature and expiry
  * @param lookupUser          loads the current user record for a JWT subject, so a deleted
- *                            user's or demoted admin's token stops working immediately
+ *                            user's or demoted admin's token, or one from before a password
+ *                            change, stops working immediately
  * @param validateSession     looks up an OIDC session by id (oauth mode)
  * @param oauthAdminGroups    OIDC groups whose members are administrators
  */
@@ -165,8 +166,10 @@ final class Authenticator(
 
   private def jwt(token: String): IO[Either[AuthFailure, Principal]] =
     validateJwt(token) match {
-      case TokenValidationResult.Valid(userId, _, _) =>
-        lookupUser(userId).map {
+      case valid: TokenValidationResult.Valid =>
+        lookupUser(valid.userId).map {
+          case Some(user) if !valid.isForCurrentPassword(user) =>
+            Left(AuthFailure.Invalid("Password changed. Please log in again."))
           case Some(user) => Right(Principal.passwordUser(user))
           case None => Left(AuthFailure.Invalid("User no longer exists"))
         }

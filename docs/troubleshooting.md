@@ -381,7 +381,7 @@ creates duplicates.
 - JWTs are only accepted in `AUTH_MODE=basic`.
 - `?api_key=` is not accepted; use `X-API-Key` or `Authorization: Bearer`. `?access_token=` only
   works on the WebSocket endpoint `/ws`.
-- A JWT stops working when its user is deleted.
+- A JWT stops working when its user is deleted, or their password is changed or reset.
 
 ### 403 Forbidden
 

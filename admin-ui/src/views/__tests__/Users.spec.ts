@@ -67,4 +67,18 @@ describe('Users view', () => {
     expect(wrapper.find('.dialog').exists()).toBe(false)
     expect(wrapper.text()).toContain('The last administrator cannot be deleted')
   })
+
+  it('makes a request after a password reset, so resetting your own leads to the login page', async () => {
+    const wrapper = await mountView()
+    api.resetPassword.mockResolvedValue()
+
+    await rowButton(wrapper, 0, 'mdi-key').trigger('click')
+    await wrapper.get('.dialog input').setValue('a-new-long-password')
+    await dialogButton(wrapper, 'Reset').trigger('click')
+    await flushPromises()
+
+    expect(api.resetPassword).toHaveBeenCalledWith(1, 'a-new-long-password')
+    expect(wrapper.find('.dialog').exists()).toBe(false)
+    expect(api.getUsers).toHaveBeenCalledTimes(2)
+  })
 })
