@@ -253,6 +253,11 @@ config:
     # -- Maximum body size in MB
     maxBodySizeMb: 10
 
+  queryLog:
+    # -- Delete query log entries (every question asked, with the user's id) older than this many
+    # days, at least 1. Empty: kept forever.
+    retentionDays: ""
+
   shutdown:
     # -- Longest wait for open connections on shutdown, in seconds (see terminationGracePeriodSeconds)
     timeoutSeconds: 30

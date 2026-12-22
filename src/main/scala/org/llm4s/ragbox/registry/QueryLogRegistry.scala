@@ -122,6 +122,40 @@ class QueryLogRegistry(dataSource: DataSource) extends QueryLogRegistryBase {
   }
 
   /**
+   * Delete the entries older than `days`, and return how many there were. Entries of an experiment
+   * stay until it has been over for that long, so its results are never computed from part of them.
+   *
+   * Deletes `batchSize` at a time, each batch in its own short transaction. Several replicas may
+   * run this at once: each skips the rows another is deleting.
+   */
+  def deleteOlderThan(days: Int, batchSize: Int = 1000): IO[Int] =
+    ConnectionPool.withConnection(dataSource) { conn =>
+      // One statement, so a chat message's link goes together with the entry it points to
+      val stmt = conn.prepareStatement(
+        """WITH expired AS (
+          |    SELECT id FROM query_logs q
+          |    WHERE created_at < NOW() - make_interval(days => ?)
+          |      AND NOT EXISTS (
+          |          SELECT 1 FROM experiments e WHERE e.id = q.experiment_id
+          |          AND (e.status = 'running' OR e.ended_at >= NOW() - make_interval(days => ?)))
+          |    ORDER BY created_at LIMIT ? FOR UPDATE SKIP LOCKED
+          |), unlinked AS (
+          |    UPDATE chat_messages m SET query_log_id = NULL FROM expired WHERE m.query_log_id = expired.id::text
+          |)
+          |DELETE FROM query_logs q USING expired WHERE q.id = expired.id""".stripMargin
+      )
+      try {
+        stmt.setQueryTimeout(30)
+        stmt.setInt(1, days)
+        stmt.setInt(2, days)
+        stmt.setInt(3, batchSize)
+        stmt.executeUpdate()
+      } finally {
+        stmt.close()
+      }
+    }.flatMap(deleted => if (deleted < batchSize) IO.pure(deleted) else deleteOlderThan(days, batchSize).map(_ + deleted))
+
+  /**
    * Get a query by ID.
    */
   def get(queryId: String): IO[Option[QueryLogEntry]] = ConnectionPool.withConnection(dataSource) { conn =>

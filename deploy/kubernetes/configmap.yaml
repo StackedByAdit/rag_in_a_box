@@ -46,6 +46,7 @@ data:
   REQUEST_SIZE_ENABLED: "true"
   MAX_BODY_SIZE_MB: "10"
   SHUTDOWN_TIMEOUT_SECONDS: "30"
+  # Query log (questions and user ids): unset = kept forever. QUERY_LOG_RETENTION_DAYS: "90"
 
   # Observability
   METRICS_ENABLED: "true"

@@ -43,6 +43,7 @@ final class RagboxApp private (
   val ingestionService: IngestionService,
   val hub: BroadcastHub,
   val oidc: Option[RagboxApp.Oidc],
+  queryLogRegistry: QueryLogRegistry,
   routes: RagboxApp.Routes,
   limiters: RateLimitMiddleware.Limiters,
   logger: Logger[IO]
@@ -87,8 +88,9 @@ final class RagboxApp private (
   }
 
   /**
-   * Background work: the ingestion schedule and expired OAuth session/state cleanup. Runs
-   * until `supervisor` is released. (The rate limiters bound and expire their own entries.)
+   * Background work: the ingestion schedule, expired OAuth session/state cleanup and, when a
+   * retention age is configured, the deletion of old query log entries.
+   * Runs until `supervisor` is released. (The rate limiters bound and expire their own entries.)
    */
   def startBackgroundTasks(supervisor: Supervisor[IO]): IO[Unit] = {
     // The schedule applies to every configured source. AppConfig.validate has rejected an invalid one.
@@ -110,11 +112,23 @@ final class RagboxApp private (
       supervisor.supervise(loop).void *> logger.info(s"OAuth session cleanup started (interval: $interval)")
     }
 
-    startScheduler *> sessionCleanup
+    val queryLogCleanup = config.queryLog.retentionDays.traverse_ { days =>
+      supervisor.supervise(RagboxApp.deleteDaily(queryLogRegistry.deleteOlderThan(days), days, logger)).void *>
+        logger.info(s"Query log entries older than $days day(s) are deleted daily")
+    }
+
+    startScheduler *> sessionCleanup *> queryLogCleanup
   }
 }
 
 object RagboxApp {
+
+  /** Run `delete` now, so servers restarted daily clean up too, and then every day, whether or not it fails. */
+  private[ragbox] def deleteDaily(delete: IO[Int], days: Int, logger: Logger[IO]): IO[Nothing] =
+    (delete
+      .flatMap(n => IO.whenA(n > 0)(logger.info(s"Deleted $n query log entries older than $days day(s)")))
+      .handleErrorWith(e => logger.error(e)("Deleting old query log entries failed; trying again in a day")) *>
+      IO.sleep(1.day)).foreverM
 
   /** OAuth/OIDC components, present in oauth mode. */
   final case class Oidc(config: OAuthConfig, service: OidcService[IO], sessions: SessionRegistry[IO])
@@ -200,7 +214,7 @@ object RagboxApp {
 
       new RagboxApp(
         config, ragService, authService, userRegistry, tokenRegistry, ingestionService, hub, oidc,
-        Routes(public, authed), limiters, logger
+        queryLogRegistry, Routes(public, authed), limiters, logger
       )
     }
 

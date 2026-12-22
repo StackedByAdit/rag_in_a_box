@@ -267,7 +267,9 @@ retires the old pipeline in the pool.
 ## Evaluation
 
 - **Query log** (`QueryLogRegistry`): every query and chat answer, with latency per stage,
-  chunks, tokens, cost, rating, experiment and variant.
+  chunks, tokens, cost, rating, experiment and variant. Kept forever unless
+  `QUERY_LOG_RETENTION_DAYS` is set; then a daily background task deletes older entries, except
+  those of experiments that are running or ended within that age.
 - **Analytics** (`AnalyticsRoutes`): filtered log, summary with p50/p95/p99 latency and cost.
 - **Suggestions** (`SuggestionService`): rules over the log (latency, ratings, chunk use) that
   suggest chunking and search changes.

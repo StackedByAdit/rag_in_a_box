@@ -309,6 +309,7 @@ autoscaling:
 | `config.cors.allowedOrigins` | Origins allowed to call the API from a browser (`*` for any) | same-origin only |
 | `config.rateLimit.trustedProxies` | Proxies whose `X-Forwarded-For` is believed | private ranges |
 | `config.rateLimit.loginMaxAttempts` | Failed logins per IP and per username per window | `10` |
+| `config.queryLog.retentionDays` | Delete query log entries (questions and user ids) older than this many days | kept forever |
 | `config.shutdown.timeoutSeconds` | Longest wait for open connections on shutdown | `30` |
 | `terminationGracePeriodSeconds` | Keep above the 5s `preStop` sleep plus `config.shutdown.timeoutSeconds` | `45` |
 | `config.metrics.enabled` | Enable `/metrics` | `true` |

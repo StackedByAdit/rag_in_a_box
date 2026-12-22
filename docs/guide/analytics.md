@@ -51,6 +51,25 @@ A log entry (`QueryLogEntry`) has:
 | `failed`, `errorMessage` | Whether answering failed, and why |
 | `createdAt` | When the query was made |
 
+### Retention
+
+**By default log entries are kept forever, including the text of every question and the id of the
+user who asked it.** Set
+[`QUERY_LOG_RETENTION_DAYS`](configuration.md#query-log-retention) to delete entries older than that
+many days. When an entry is deleted:
+
+- **Its rating and feedback go with it.** Feedback sent later for its id gets `404`.
+- **Analytics and suggestions** cover only the entries that are left: a period that starts before
+  the retention age shows fewer queries than were made.
+- **Experiments**: results are computed from the log, so an experiment's entries are kept while it
+  runs and until it has been over for the retention age. They can therefore be older than the
+  retention age. After that its results show no queries; note them down if you need them for longer.
+- **Chat history is not affected.** A chat's questions and answers are stored with its session, under
+  its owner's id, until the session is deleted. Messages only lose their link to the log entry, and
+  can still be rated.
+
+Database backups keep the entries they contain.
+
 ---
 
 ## Analytics API

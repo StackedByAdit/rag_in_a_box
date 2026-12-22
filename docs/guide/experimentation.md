@@ -633,7 +633,9 @@ Without user feedback, analysis is limited to latency and error rate. Submit rat
 
 Results are calculated from `query_logs`. Check that:
 
-1. Queries are being logged (check `/api/v1/analytics/queries`)
+1. Queries are being logged (check `/api/v1/analytics/queries`), and have not been deleted since: with
+   `QUERY_LOG_RETENTION_DAYS` set, an experiment's queries go once it has been over for that long
+   (see [Retention](analytics.md#retention))
 2. Queries have the experiment ID attached (they go to `/api/v1/query`, not chat, and match the
    experiment's `collection` if it has one)
 3. The experiment status is `running`
