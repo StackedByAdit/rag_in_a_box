@@ -74,7 +74,7 @@ lazy val root = (project in file("."))
       "net.logstash.logback" % "logstash-logback-encoder" % "9.0",
 
       // Database connection pooling
-      "com.zaxxer" % "HikariCP" % "5.1.0",
+      "com.zaxxer" % "HikariCP" % "7.1.0",
 
       // Schema migrations (src/main/resources/db/migration), applied at startup
       "org.flywaydb" % "flyway-core" % "13.15.0",
