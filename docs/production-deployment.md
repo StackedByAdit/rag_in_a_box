@@ -191,8 +191,7 @@ Do not set `DB_MIGRATE_ON_START=false` for the first start of a Flyway release u
 | `RATE_LIMIT_LOGIN_WINDOW_SECONDS` | `300` | Login throttling window |
 | `REQUEST_SIZE_ENABLED` | `true` | Enable request size limits |
 | `MAX_BODY_SIZE_MB` | `10` | Maximum request body size |
-| `SHUTDOWN_TIMEOUT_SECONDS` | `30` | Graceful shutdown timeout |
-| `SHUTDOWN_DRAIN_SECONDS` | `5` | Connection drain time |
+| `SHUTDOWN_TIMEOUT_SECONDS` | `30` | Longest wait for open connections on shutdown (see [Graceful Shutdown](guide/configuration.md#graceful-shutdown)) |
 
 ### Observability
 
@@ -319,6 +318,7 @@ services:
           memory: 2G
         reservations:
           memory: 1G
+    stop_grace_period: 45s   # longer than SHUTDOWN_TIMEOUT_SECONDS; Docker's default is 10s
     restart: always
 
 volumes:

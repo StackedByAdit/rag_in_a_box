@@ -51,7 +51,7 @@ class SecurityHardeningStackSpec extends AnyFlatSpec with Matchers with PgVector
   ): ProductionConfig = ProductionConfig(
     rateLimit = rateLimit,
     requestSize = RequestSizeConfig(enabled = true, maxBodySizeMb = maxBodyMb),
-    shutdown = ShutdownConfig(timeoutSeconds = 30, drainConnectionsSeconds = 5),
+    shutdown = ShutdownConfig(timeoutSeconds = 30),
     cors = cors
   )
 

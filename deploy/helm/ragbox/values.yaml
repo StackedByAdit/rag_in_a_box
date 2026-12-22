@@ -118,8 +118,10 @@ podDisruptionBudget:
   # -- Minimum available pods
   minAvailable: 1
 
-# -- Termination grace period in seconds
-terminationGracePeriodSeconds: 35
+# -- Termination grace period in seconds. Keep it above the 5s preStop sleep (which lets load
+# balancers stop sending traffic) plus config.shutdown.timeoutSeconds, with time to spare for
+# ending ingestion and closing the database pool
+terminationGracePeriodSeconds: 45
 
 # =============================================================================
 # Application Configuration
@@ -252,10 +254,8 @@ config:
     maxBodySizeMb: 10
 
   shutdown:
-    # -- Shutdown timeout in seconds
+    # -- Longest wait for open connections on shutdown, in seconds (see terminationGracePeriodSeconds)
     timeoutSeconds: 30
-    # -- Connection drain time in seconds
-    drainSeconds: 5
 
   # Observability
   metrics:

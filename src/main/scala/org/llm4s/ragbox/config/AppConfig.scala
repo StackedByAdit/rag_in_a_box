@@ -663,8 +663,7 @@ final case class RequestSizeConfig(
  * Graceful shutdown configuration.
  */
 final case class ShutdownConfig(
-  timeoutSeconds: Int,
-  drainConnectionsSeconds: Int
+  timeoutSeconds: Int
 )
 
 object AppConfig {
@@ -785,8 +784,7 @@ object AppConfig {
           maxBodySizeMb = Try(config.getInt("production.request-size.max-body-size-mb")).getOrElse(10)
         ),
         shutdown = ShutdownConfig(
-          timeoutSeconds = Try(config.getInt("production.shutdown.timeout-seconds")).getOrElse(30),
-          drainConnectionsSeconds = Try(config.getInt("production.shutdown.drain-connections-seconds")).getOrElse(5)
+          timeoutSeconds = Try(config.getInt("production.shutdown.timeout-seconds")).getOrElse(30)
         ),
         cors = CorsConfig(
           allowedOrigins = stringList(config, "production.cors.allowed-origins"),

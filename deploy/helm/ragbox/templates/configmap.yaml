@@ -87,7 +87,6 @@ data:
 
   # Shutdown
   SHUTDOWN_TIMEOUT_SECONDS: {{ .Values.config.shutdown.timeoutSeconds | quote }}
-  SHUTDOWN_DRAIN_SECONDS: {{ .Values.config.shutdown.drainSeconds | quote }}
 
   # Observability
   METRICS_ENABLED: {{ .Values.config.metrics.enabled | quote }}
