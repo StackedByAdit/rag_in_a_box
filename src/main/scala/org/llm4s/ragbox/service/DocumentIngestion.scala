@@ -1,6 +1,6 @@
 package org.llm4s.ragbox.service
 
-import cats.effect.IO
+import cats.effect.{IO, Outcome}
 import cats.syntax.all._
 import org.llm4s.chunking.{ChunkMetadata, DocumentChunk}
 import org.llm4s.error.ProcessingError
@@ -41,6 +41,12 @@ import scala.util.Using
  * registry are separate writes, so the registered hash is set to
  * [[DocumentIngestion.IncompleteHash]] before the first and to the new content's hash after the
  * last: an update that stops in between is indexed again by the next upsert, whatever its content.
+ *
+ * '''Access while a document is replaced.''' Search follows the vectors, the document endpoints the
+ * registry, so in permission mode the registry never admits anyone the vectors would not: from
+ * before the vectors change until the last write, the entry admits only who may read both the old
+ * and the new version (see [[restrictWhileIncomplete]]). If the ingest fails, or the server stops
+ * and restarts, the entry is made to describe the vectors again (see [[repairIncomplete]]).
  */
 final class DocumentIngestion(
   config: AppConfig,
@@ -241,6 +247,19 @@ final class DocumentIngestion(
     )
 
   /**
+   * [[markIncomplete]] for permission mode: also narrow who may use the document to those whom both
+   * the version `next` replaces and `next` admit, as its vectors are the one's or the other's until
+   * `next` is registered. A new document is registered first, so that its id is protected.
+   */
+  private def restrictWhileIncomplete(next: DocumentEntry): IO[Unit] =
+    documentRegistry.get(next.documentId).flatMap { existing =>
+      documentRegistry.put(existing.fold(next)(old => old.copy(
+        collection = if (old.collection == next.collection) old.collection else Some(DocumentIngestion.MovingCollection),
+        readableBy = DocumentIngestion.readersOfBoth(old.readableBy, next.readableBy)
+      )).copy(contentHash = DocumentIngestion.IncompleteHash))
+    }
+
+  /**
    * Ingest a document without permissions: chunk it once and hand exactly those chunks to llm4s
    * (`RAG.ingestChunks`), which embeds them and then replaces the document in both the vector
    * and the keyword store.
@@ -372,6 +391,9 @@ final class DocumentIngestion(
    * [[chunkContent]]), embed the chunks, and hand them to llm4s's `SearchIndex.moveDocument`, which
    * in one transaction writes them and deletes the document's old chunks from every collection.
    * `RAG.ingestChunksWithPermissions` would keep the copies in other collections.
+   *
+   * Written in this order: the registry entry, incomplete and restricted; the vectors; the chunk
+   * store; the final registry entry.
    */
   private def ingestIntoCollection(
     collectionPath: String,
@@ -395,22 +417,32 @@ final class DocumentIngestion(
         )
       }
       index <- IO.fromOption(pipelines.searchIndex)(new IllegalStateException("Ingesting into a collection needs a SearchIndex"))
-      _ <- markIncomplete(documentId)
-      ids <- blockingResult(index.moveDocument(path, documentId, embedded, metadata, readableBy))
-      chunkCount = ids.size
       // The registry records documents in the default collection with no collection, which is
       // how it has always represented "default" (see PgDocumentRegistry.listIdsByCollection).
       registeredCollection = Option.when(path.value != DefaultCollection)(path.value)
-      _ <- recordIngest(
-        documentId = documentId,
-        chunks = chunkInfos(documentId, registeredCollection, chunks, ids),
-        contentHash = contentHash,
-        chunkCount = chunkCount,
-        metadata = metadata ++ registeredCollection.map("collection" -> _),
-        collection = registeredCollection,
-        readableBy = readableBy.map(_.value),
-        sourceId = sourceId
-      )
+      registeredMetadata = metadata ++ registeredCollection.map("collection" -> _)
+      readers = readableBy.map(_.value)
+      now = Instant.now()
+      chunkCount <- (for {
+        _ <- restrictWhileIncomplete(DocumentEntry(
+          documentId, contentHash, chunkCount = 0, registeredMetadata, registeredCollection, now, now, readers, sourceId
+        ))
+        ids <- blockingResult(index.moveDocument(path, documentId, embedded, metadata, readableBy))
+        _ <- recordIngest(
+          documentId = documentId,
+          chunks = chunkInfos(documentId, registeredCollection, chunks, ids),
+          contentHash = contentHash,
+          chunkCount = ids.size,
+          metadata = registeredMetadata,
+          collection = registeredCollection,
+          readableBy = readers,
+          sourceId = sourceId
+        )
+      } yield ids.size).guaranteeCase {
+        case Outcome.Succeeded(_) => IO.unit
+        // If this fails too, the entry stays restricted until the next upsert or restart
+        case _ => repairIncomplete(Some(documentId)).attempt.void
+      }
     } yield DocumentUploadResponse(
       documentId = documentId,
       chunks = chunkCount,
@@ -499,11 +531,58 @@ final class DocumentIngestion(
     }
 
   /**
-   * Permission mode: give registry entries with no readers the ones their vectors have. Servers
-   * from before the registry recorded readers left entries like that, and the document endpoints
-   * would take them as readable by anyone in the collection.
+   * Permission mode, at startup: give registry entries with no readers the ones their vectors have,
+   * and repair the entries of interrupted ingests ([[repairIncomplete]]). Servers from before the
+   * registry recorded readers left entries without them, and the document endpoints would take
+   * those as readable by anyone in the collection.
    */
   def restoreReaders: IO[Int] =
+    (fillEmptyReaders, repairIncomplete(None)).mapN(_ + _)
+
+  /**
+   * Make the registry entries of ingests that did not finish (of one document, or all) describe the
+   * vectors that are there: their collection, readers and metadata, whether the ingest stopped
+   * before or after writing them. The hash stays incomplete, so the next upsert indexes the
+   * document again. An entry registered for a new document that got no vectors is removed. One
+   * whose vectors do not all agree stays restricted.
+   *
+   * shortcut: another replica's ingest running at this moment is not detected, so its entry may
+   * admit the old readers until it finishes; needs a lock per document if that ever matters
+   */
+  private def repairIncomplete(documentId: Option[String]): IO[Int] =
+    dataSource.fold(IO.pure(0)) { ds =>
+      ConnectionPool.withTransaction(ds) { conn =>
+        val vectors = config.database.tableName
+        val entries = "r.content_hash = ? AND (?::text IS NULL OR r.document_id = ?)"
+        // What moveDocument adds to each chunk's metadata is left out: docId, chunkIndex and chunk.*
+        val repair =
+          s"""UPDATE document_registry r SET
+             |  collection = NULLIF(v.path, '$DefaultCollection'),
+             |  readable_by = v.readable_by,
+             |  chunk_count = v.chunks,
+             |  metadata = (SELECT COALESCE(jsonb_object_agg(m.key, m.value), '{}') FROM jsonb_each(v.metadata) m
+             |              WHERE m.key NOT IN ('docId', 'chunkIndex') AND NOT starts_with(m.key, 'chunk.'))
+             |             || CASE v.path WHEN '$DefaultCollection' THEN '{}' ELSE jsonb_build_object('collection', v.path) END
+             |FROM document_registry i CROSS JOIN LATERAL (
+             |  SELECT MIN(c.path) AS path, MIN(e.readable_by) AS readable_by, COUNT(*) AS chunks, (array_agg(e.metadata))[1] AS metadata
+             |  FROM $vectors e JOIN llm4s_collections c ON c.id = e.collection_id
+             |  WHERE e.metadata @> jsonb_build_object('docId', i.document_id)
+             |  HAVING MIN(c.path) = MAX(c.path) AND MIN(e.readable_by) = MAX(e.readable_by)
+             |) v
+             |WHERE i.document_id = r.document_id AND i.content_hash = r.content_hash AND $entries""".stripMargin
+        val removeUnindexed =
+          s"""DELETE FROM document_registry r WHERE r.chunk_count = 0 AND $entries
+             |  AND NOT EXISTS (SELECT 1 FROM $vectors e WHERE e.metadata @> jsonb_build_object('docId', r.document_id))""".stripMargin
+        Seq(repair, removeUnindexed).map(sql => Using.resource(conn.prepareStatement(sql)) { stmt =>
+          stmt.setString(1, DocumentIngestion.IncompleteHash)
+          stmt.setString(2, documentId.orNull)
+          stmt.setString(3, documentId.orNull)
+          stmt.executeUpdate()
+        }).sum
+      }
+    }
+
+  private def fillEmptyReaders: IO[Int] =
     dataSource.fold(IO.pure(0)) { ds =>
       ConnectionPool.withConnection(ds) { conn =>
         Using.resource(conn.createStatement())(_.executeUpdate(
@@ -528,6 +607,25 @@ object DocumentIngestion {
    * interrupted. No content hashes to it, so the next upsert indexes the document again.
    */
   val IncompleteHash: String = "incomplete"
+
+  /**
+   * The registered collection of a document that is moving to another one, or was when the move was
+   * interrupted: its vectors are in one of the two. Not a valid collection path, so neither a user
+   * nor a collection-restricted token has access to it.
+   */
+  val MovingCollection: String = "(moving)"
+
+  /** What llm4s stores for "nobody but an administrator" (`Visibility.Nobody`): no principal has id 0. */
+  private val Nobody: Set[Int] = Set(0)
+
+  /**
+   * Readers that both access lists admit. An empty list admits everyone in the collection, so it
+   * does not narrow the other; lists with no principal in common admit nobody.
+   */
+  private[service] def readersOfBoth(a: Set[Int], b: Set[Int]): Set[Int] =
+    if (a.isEmpty) b
+    else if (b.isEmpty) a
+    else Some(a.intersect(b)).filter(_.nonEmpty).getOrElse(Nobody)
 
   /** SHA-256 of the content, for change detection. */
   def contentHash(content: String): String =

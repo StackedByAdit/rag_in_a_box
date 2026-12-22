@@ -342,6 +342,13 @@ written to the new collection and removed from the old one. If the move fails, t
 where it was. Upserting with a different `readableBy` re-applies the access list even when
 the content is unchanged.
 
+Until such an update is complete, the document endpoints let in only those whom both the old and
+the new version admit: readers named in both lists (an empty list names everyone in the
+collection), and during a move only administrators and access tokens without a collection
+restriction, who see its collection as `(moving)`. If an update fails, or the server stops during
+one, the document gets the access of the version that is indexed: right after the failure, or at
+the next startup. Send the document again to complete the update.
+
 ---
 
 ## OAuth Integration

@@ -174,4 +174,109 @@ class SafeUpsertSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       }
     }.unsafeRunSync()
   }
+
+  // ------------------------------------------------------------ access while an update is unfinished (#102)
+
+  private val Moving = Some("(moving)")
+
+  /**
+   * An update of "doc" from `before` (None: a new document) to `after`, each a collection and its
+   * readers, and the registry's (collection, readers) if it stops half-way.
+   */
+  private final case class Change(
+    name: String,
+    before: Option[(String, Set[String])],
+    after: (String, Set[String]),
+    unfinished: (Option[String], Set[String])
+  )
+
+  private val changes = Seq(
+    Change("dropping a reader", Some("old" -> Set("alice", "bob")), "old" -> Set("alice"), Some("old") -> Set("alice")),
+    Change("adding a reader", Some("old" -> Set("alice")), "old" -> Set("alice", "bob"), Some("old") -> Set("alice")),
+    Change("opening to the collection", Some("old" -> Set("alice")), "old" -> Set(), Some("old") -> Set("alice")),
+    Change("closing to one reader", Some("old" -> Set()), "old" -> Set("alice"), Some("old") -> Set("alice")),
+    Change("replacing every reader", Some("old" -> Set("alice")), "old" -> Set("bob"), Some("old") -> Set("nobody")),
+    Change("changing only the content", Some("old" -> Set("alice")), "old" -> Set("alice"), Some("old") -> Set("alice")),
+    Change("moving", Some("old" -> Set()), "new" -> Set(), Moving -> Set()),
+    Change("moving from the default collection", Some("default" -> Set()), "new" -> Set("bob"), Moving -> Set("bob")),
+    Change("moving to the default collection", Some("old" -> Set("alice")), "default" -> Set(), Moving -> Set("alice")),
+    Change("a new document", None, "new" -> Set("alice"), Some("new") -> Set("alice"))
+  )
+
+  for (change <- changes; vectorsWritten <- Seq(false, true))
+    s"An update that stops ${if (vectorsWritten) "after" else "before"} its vectors are written" should
+      s"leave the registry no wider than the old or the new access, and be repaired at startup: ${change.name}" in withContainers { pg =>
+        val db = freshDatabase(pg)
+
+        def withService(test: (Fixture, Set[String] => Set[PrincipalId]) => Unit): Unit = {
+          val embeddings = FakeEmbeddings()
+          permissionService(db, embeddings).use(service => IO {
+            def ids(names: Set[String]): Set[PrincipalId] =
+              names.map(n => service.principals.get.getOrCreate(ExternalPrincipal.User(n)).fold(e => fail(e.message), identity))
+            test(Fixture(service, embeddings, db, permissions = true), ids)
+          }).unsafeRunSync()
+        }
+        def upsert(f: Fixture, ids: Set[String] => Set[PrincipalId], to: (String, Set[String]), text: String): String =
+          f.service.upsertWithPermissions(to._1, "doc", text, Map("title" -> text), ids(to._2)).unsafeRunSync().action
+        def registered(collection: String): Option[String] = Option.when(collection != RAGService.DefaultCollection)(collection)
+
+        withService { (f, ids) =>
+          Seq("old", "new").foreach(createCollection(f.service, _))
+          change.before.foreach(upsert(f, ids, _, oldText) shouldBe "created")
+          val before = f.entry
+
+          // From here on nothing changes an unfinished entry: as if the server had died
+          f.execute(
+            """CREATE FUNCTION stop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'stopped'; END $$;
+              |CREATE TRIGGER stop_registry BEFORE UPDATE OR DELETE ON document_registry
+              |  FOR EACH ROW WHEN (OLD.content_hash = 'incomplete') EXECUTE FUNCTION stop()""".stripMargin)
+          if (!vectorsWritten)
+            f.execute(s"CREATE TRIGGER stop_vectors BEFORE INSERT ON ${db.tableName} FOR EACH ROW EXECUTE FUNCTION stop()")
+          an[Exception] should be thrownBy upsert(f, ids, change.after, newText)
+          f.execute("DROP FUNCTION stop() CASCADE")
+          f.vectorRows shouldBe (if (vectorsWritten) Seq(newText) else change.before.toSeq.map(_ => oldText))
+
+          val (collection, readers) = change.unfinished
+          val unfinished = f.entry.get
+          unfinished.contentHash shouldBe "incomplete"
+          unfinished.collection shouldBe collection
+          unfinished.readableBy shouldBe (if (readers == Set("nobody")) Set(0) else ids(readers).map(_.value))
+          unfinished.sourceId shouldBe before.flatMap(_.sourceId)
+        }
+
+        // A restart makes the entry describe the vectors again
+        withService { (f, ids) =>
+          val indexed = if (vectorsWritten) Some(change.after -> newText) else change.before.map(_ -> oldText)
+          f.entry.map(e => (e.collection, e.readableBy, e.metadata.get("title"), e.metadata.get("collection"), e.chunkCount)) shouldBe
+            indexed.map { case ((c, r), text) => (registered(c), ids(r).map(_.value), Some(text), registered(c), 1) }
+
+          upsert(f, ids, change.after, newText) shouldBe (if (indexed.isDefined) "updated" else "created")
+          f.vectorRows shouldBe Seq(newText)
+          f.chunks shouldBe Seq(newText)
+          f.entry.map(e => (e.collection, e.readableBy)) shouldBe Some(registered(change.after._1) -> ids(change.after._2).map(_.value))
+          upsert(f, ids, change.after, newText) shouldBe "unchanged"
+        }
+      }
+
+  "A refused write" should "leave a document's access as it was, and register no document that is not indexed" in withContainers { pg =>
+    val db = freshDatabase(pg)
+    val embeddings = FakeEmbeddings()
+    permissionService(db, embeddings).use { service =>
+      IO {
+        val f = Fixture(service, embeddings, db, permissions = true)
+        createCollection(service, "old")
+        val alice = service.principals.get.getOrCreate(ExternalPrincipal.User("alice")).toOption.get
+        def put(id: String, collection: String) =
+          service.upsertWithPermissions(collection, id, oldText, Map("title" -> "solar"), Set(alice)).unsafeRunSync().action
+        put("doc", "old") shouldBe "created"
+        val before = f.entry.get
+
+        a[RuntimeException] should be thrownBy put("doc", "missing")
+        f.entry shouldBe Some(before.copy(contentHash = "incomplete"))
+
+        a[RuntimeException] should be thrownBy put("new-doc", "missing")
+        service.listDocumentEntries.unsafeRunSync().map(_.documentId) shouldBe Seq("doc")
+      }
+    }.unsafeRunSync()
+  }
 }

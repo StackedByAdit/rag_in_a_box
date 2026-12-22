@@ -353,6 +353,32 @@ class AuthorizationStackSpec extends AnyFlatSpec with Matchers with PgVectorFixt
     }
   }
 
+  it should "keep a removed reader out when the update stops after the vectors are written" in withFixture() { f =>
+    def execute(sql: String) =
+      connect(f.db).use(conn => IO.blocking(Using.resource(conn.createStatement())(_.execute(sql)))).void
+    val path = "/api/v1/documents/shared-by-two"
+    for {
+      _ <- seedReaders(f)
+      _ <- f.status(asAdmin(put(path, solar("shared", "user:alice", "user:bob")))).map(_ shouldBe Status.Created)
+      bobBefore <- f.status(as(f.bob)(get(path)))
+      _ <- execute("ALTER TABLE chunk_registry RENAME TO chunk_registry_gone")
+      update <- f.status(asAdmin(put(path, solar("shared", "user:alice"))))
+      _ <- execute("ALTER TABLE chunk_registry_gone RENAME TO chunk_registry")
+      bobFinds <- searchIds(f, as(f.bob))
+      bobGets <- f.status(as(f.bob)(get(path)))
+      bobChanges <- f.status(as(f.bob)(put(path, solar("shared", "user:bob"))))
+      bobDeletes <- f.status(as(f.bob)(req(Method.DELETE, path)))
+      aliceGets <- f.status(as(f.alice)(get(path)))
+      aliceRetries <- f.status(as(f.alice)(put(path, solar("shared", "user:alice"))))
+    } yield {
+      bobBefore shouldBe Status.Ok
+      update shouldBe Status.InternalServerError
+      bobFinds should not contain "shared-by-two"
+      (bobGets, bobChanges, bobDeletes) shouldBe (Status.NotFound, Status.Forbidden, Status.Forbidden)
+      (aliceGets, aliceRetries) shouldBe (Status.Ok, Status.Ok)
+    }
+  }
+
   // ------------------------------------------------------------ statistics and collection configs
 
   /** What `GET /stats` answers: documents, chunks, vectors, and each collection's documents and chunks. */
