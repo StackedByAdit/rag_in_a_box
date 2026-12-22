@@ -2,7 +2,7 @@ package org.llm4s.ragbox.auth
 
 import cats.effect.IO
 import cats.effect.testing.scalatest.AsyncIOSpec
-import org.llm4s.ragbox.testkit.{MockOidcServer, MockPrincipalStore}
+import org.llm4s.ragbox.testkit.{LogCapture, MockOidcServer, MockPrincipalStore}
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AsyncWordSpec
 
@@ -216,6 +216,24 @@ class OidcServiceSpec extends AsyncWordSpec with AsyncIOSpec with Matchers:
           auth should not be empty
           principals.getCreatedUsers shouldBe List(s"${mockServer.issuer}|user-1")
           principals.getCreatedGroups shouldBe List("g1")
+      }
+    }
+  }
+
+  "OidcService.handleCallback" should {
+
+    "log a warning for an unknown state, without the full state" in {
+      withService { (_, service, _, _) =>
+        LogCapture.of(classOf[OidcServiceImpl]).use { logs =>
+          val state = "unknown-state-0123456789"
+          for
+            result <- service.handleCallback("code", state, "binding")
+            messages <- logs.messages
+          yield
+            result shouldBe Left(OidcError.InvalidState("State not found or already used"))
+            messages should contain("Invalid or expired state: unknown-...")
+            messages.filter(_.contains(state)) shouldBe empty
+        }
       }
     }
   }

@@ -130,8 +130,8 @@ class OidcServiceImpl private (
       authState <- authStateOpt match
         case Some(s) => IO.pure(s)
         case None =>
-          logger.warn(s"Invalid or expired state: ${state.take(8)}...")
-          IO.raiseError(OidcError.InvalidState("State not found or already used"))
+          logger.warn(s"Invalid or expired state: ${state.take(8)}...") *>
+            IO.raiseError(OidcError.InvalidState("State not found or already used"))
 
       // The state must belong to the browser that started the login
       _ <-
