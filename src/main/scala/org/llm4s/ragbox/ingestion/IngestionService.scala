@@ -9,7 +9,7 @@ import org.llm4s.ragbox.service.RAGService
 import org.slf4j.LoggerFactory
 import software.amazon.awssdk.auth.credentials.{AwsBasicCredentials, StaticCredentialsProvider}
 
-import java.sql.{DriverManager, ResultSet}
+import java.sql.{Connection, DriverManager, ResultSet}
 import java.time.Instant
 import java.util.Properties
 import scala.concurrent.duration._
@@ -212,7 +212,9 @@ class IngestionService(
         case db: DatabaseSourceConfig =>
           runDatabaseIngestion(db, startTime)
         case web: WebCrawlerSourceConfig =>
-          webLoader(web).flatMap(syncSource(web.name, web.name, "web", _, removeUnlisted = true, startTime))
+          webLoader(web).flatMap(
+            syncSource(web.name, web.name, "web", _, removeUnlisted = true, startTime, maxResults = Some(web.maxPages))
+          )
         case s3: S3SourceConfig =>
           syncSource(s3.name, s3.name, "s3", IngestionService.s3Loader(s3), removeUnlisted = true, startTime)
       }
@@ -308,7 +310,7 @@ class IngestionService(
     case other => other
   }
 
-  private def crawler(config: WebCrawlerSourceConfig, seedUrls: Seq[String]): DocumentLoader =
+  private[ingestion] def crawler(config: WebCrawlerSourceConfig, seedUrls: Seq[String]): DocumentLoader =
     WebCrawlerLoader(
       seedUrls = seedUrls,
       config = CrawlerConfig(
@@ -319,6 +321,8 @@ class IngestionService(
         respectRobotsTxt = config.respectRobotsTxt,
         delay = config.delayMs.millis,
         timeout = config.timeoutMs.millis,
+        // A full queue silently drops links. At this size it holds enough pages to reach maxPages, which syncSource detects
+        maxQueueSize = config.maxPages,
         sameDomainOnly = config.sameDomainOnly,
         urlPolicy = urlPolicy
       ),
@@ -331,12 +335,16 @@ class IngestionService(
    * Fetches rows from a SQL query and upserts each row as a document with id
    * `<source name>:<id column>`. Unchanged rows are not re-embedded. Rows no longer returned by
    * the query are not removed.
+   *
+   * The query runs in one transaction, open until its last row is ingested. It is committed then,
+   * so a query that also writes (`UPDATE ... RETURNING`) takes effect, and rolled back if the run
+   * fails or is cancelled, so that such a query finds the same rows again on the next run.
    */
   private def runDatabaseIngestion(
     config: DatabaseSourceConfig,
     startTime: Instant
   ): IO[IngestionResult] = {
-    val rows: Resource[IO, ResultSet] =
+    val rows: Resource[IO, (Connection, ResultSet)] =
       for {
         conn <- Resource.fromAutoCloseable(IO.blocking {
           // Load JDBC driver (PostgreSQL is bundled, others need to be on classpath)
@@ -346,12 +354,16 @@ class IngestionService(
           if (config.password.nonEmpty) props.setProperty("password", config.password)
           DriverManager.getConnection(config.url, props)
         })
+        // Does nothing after a commit
+        _ <- Resource.make(IO.blocking(conn.setAutoCommit(false)))(_ => IO.blocking(conn.rollback()).attempt.void)
         stmt <- Resource.fromAutoCloseable(IO.blocking(conn.prepareStatement(config.query)))
+        _ <- Resource.eval(IO.blocking(stmt.setFetchSize(IngestionService.DatabaseFetchSize)))
         rs <- Resource.fromAutoCloseable(IO.blocking(stmt.executeQuery()))
-      } yield rs
+      } yield (conn, rs)
 
-    // Each row is written as it is read, so a large table is never held in memory
-    rows.use { rs =>
+    // Rows are ingested as they are read, a batch at a time. The PostgreSQL driver reads in batches
+    // only with auto-commit off and a fetch size set; otherwise it holds the whole result in memory.
+    rows.use { case (conn, rs) =>
       def loop(state: SyncState): IO[SyncState] =
         IO.blocking {
           if (rs.next()) Some((Option(rs.getString(config.idColumn)), Option(rs.getString(config.contentColumn))))
@@ -369,7 +381,7 @@ class IngestionService(
             }
           case Some(_) => loop(state.fail)
         }
-      loop(SyncState())
+      loop(SyncState()) <* IO.blocking(conn.commit())
     }.map(_.toResult(config.name, "database", startTime, deleted = 0))
   }
 
@@ -379,10 +391,12 @@ class IngestionService(
    *
    * Like `RAG.sync`, removal never deletes what could still exist: a listing failure fails the
    * run and removes nothing; a document listed but unreadable keeps its indexed version; and a
-   * read failure that does not name its document skips removal for the run.
+   * read failure that does not name its document, or a loader that may have stopped at its limit,
+   * skips removal for the run.
    *
    * @param sourceId the owner recorded for the documents; removal only considers its documents
    * @param loader   read once, then closed (an S3 loader holds a client)
+   * @param maxResults how many results of any kind, skipped pages included, the loader stops after without saying so
    */
   private[ingestion] def syncSource(
     sourceId: String,
@@ -390,13 +404,15 @@ class IngestionService(
     sourceType: String,
     loader: DocumentLoader,
     removeUnlisted: Boolean,
-    startTime: Instant
+    startTime: Instant,
+    maxResults: Option[Int] = None
   ): IO[IngestionResult] =
     (for {
       results <- IO.blocking(loader.load())
+      resultCount <- IO.ref(0)
       state <- {
         def loop(state: SyncState): IO[SyncState] =
-          IO.blocking(Option.when(results.hasNext)(results.next())).flatMap {
+          IO.blocking(Option.when(results.hasNext)(results.next())).flatTap(_.traverse_(_ => resultCount.update(_ + 1))).flatMap {
             case None => IO.pure(state)
             case Some(LoadResult.Success(doc)) if doc.content.trim.isEmpty => loop(state)
             case Some(LoadResult.Success(doc)) =>
@@ -414,8 +430,14 @@ class IngestionService(
           }
         loop(SyncState())
       }
+      count <- resultCount.get
       deleted <-
         if (!removeUnlisted) IO.pure(0)
+        else if (maxResults.exists(count >= _))
+          IO(logger.warn(
+            s"$sourceName: not removing unlisted documents: the crawl reached its limit of ${maxResults.mkString} pages " +
+              "(max-pages), so any unlisted document could be a page beyond it"
+          )).as(0)
         else if (state.unnamedFailures > 0)
           IO(logger.warn(
             s"$sourceName: not removing unlisted documents: ${state.unnamedFailures} read failure(s) " +
@@ -540,6 +562,9 @@ class IngestionService(
 }
 
 object IngestionService {
+
+  /** Rows of a database source held in memory at a time. */
+  private val DatabaseFetchSize = 500
 
   def apply(
     ragService: RAGService,
