@@ -1,6 +1,6 @@
 package org.llm4s.ragbox.testkit
 
-import org.llm4s.error.ConfigurationError
+import org.llm4s.error.{ConfigurationError, EmbeddingError}
 import org.llm4s.llmconnect.config.EmbeddingProviderConfig
 import org.llm4s.llmconnect.model.{EmbeddingRequest, EmbeddingResponse, EmbeddingUsage}
 import org.llm4s.llmconnect.provider.EmbeddingProvider
@@ -31,11 +31,16 @@ final class FakeEmbeddings(failFirstBuilds: Int = 0) {
   private val embedded = new AtomicInteger(0)
   private val remainingBuildFailures = new AtomicInteger(failFirstBuilds)
 
+  /** While true every embedding call fails, as when the provider is down or rate limiting. */
+  @volatile var failing: Boolean = false
+
   /** Number of texts this instance has embedded. */
   def embeddedCount: Int = embedded.get()
 
   private final class Provider extends EmbeddingProvider {
-    override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] = {
+    override def embed(request: EmbeddingRequest): Result[EmbeddingResponse] = if (failing) {
+      Left(EmbeddingError(None, "fake embedding provider down", Descriptor.id))
+    } else {
       embedded.addAndGet(request.input.size)
       // Reports token usage as a real provider does, so llm4s traces the call (with its duration)
       val tokens = request.input.map(_.split("\\s+").count(_.nonEmpty)).sum

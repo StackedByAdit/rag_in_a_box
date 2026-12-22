@@ -8,7 +8,8 @@ import java.time.Instant
  * Entry representing an indexed document in the registry.
  *
  * @param documentId Unique document identifier
- * @param contentHash SHA-256 hash of document content for change detection
+ * @param contentHash Hash of the document content (the client's, or a SHA-256) for change detection;
+ *                    `DocumentIngestion.IncompleteHash` while an update is unfinished
  * @param chunkCount Number of chunks created from the document
  * @param metadata Document metadata
  * @param collection Optional collection name for grouping documents

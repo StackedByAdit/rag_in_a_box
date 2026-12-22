@@ -2,9 +2,9 @@ package org.llm4s.ragbox.service
 
 import cats.effect.IO
 import cats.syntax.all._
-import org.llm4s.chunking.DocumentChunk
+import org.llm4s.chunking.{ChunkMetadata, DocumentChunk}
+import org.llm4s.error.ProcessingError
 import org.llm4s.extract.TikaDocumentExtractor
-import org.llm4s.rag.IndexedChunk
 import org.llm4s.rag.permissions._
 import org.llm4s.rag.permissions.pg.PgSchemaManager
 import org.llm4s.ragbox.config.{AppConfig, RuntimeSettings}
@@ -31,9 +31,15 @@ import javax.sql.DataSource
  * '''Chunking.''' Each document is chunked once, with the chunking its collection resolves to
  * (`CollectionConfigRegistry.getEffective`: a file-type override, the collection's config, or
  * the runtime settings), and those chunks are handed to llm4s (`RAG.ingestChunks`, or
- * `ingestChunksWithPermissions`), which embeds and indexes them and returns the id it stored each
- * under. The chunk store keeps the same chunks under those ids, so a search result's id names a
- * chunk in the chunk store.
+ * `SearchIndex.moveDocument` in permission mode), which indexes them and returns the id it stored
+ * each under. The chunk store keeps the same chunks under those ids, so a search result's id names
+ * a chunk in the chunk store.
+ *
+ * '''Replacing a document.''' Nothing of the old version is deleted before the new one is embedded;
+ * llm4s then replaces its vectors, rolling back if that fails. The vectors, the chunk store and the
+ * registry are separate writes, so the registered hash is set to
+ * [[DocumentIngestion.IncompleteHash]] before the first and to the new content's hash after the
+ * last: an update that stops in between is indexed again by the next upsert, whatever its content.
  */
 final class DocumentIngestion(
   config: AppConfig,
@@ -180,12 +186,9 @@ final class DocumentIngestion(
     documentRegistry.get(documentId).flatMap {
       case Some(existing) if existing.contentHash == contentHash =>
         claimForSource(existing, sourceId).as(unchanged(documentId, existing.chunkCount, contentHash))
-      case Some(_) =>
-        // Content changed - delete (ignoring a document that is already gone) and re-index
-        deleteDocument(documentId).attempt *>
-          ingestAndRegister(documentId, content, contentHash, metadata, sourceId).map(_.copy(action = "updated"))
-      case None =>
+      case existing =>
         ingestAndRegister(documentId, content, contentHash, metadata, sourceId)
+          .map(_.copy(action = if (existing.isDefined) "updated" else "created"))
     }
   }
 
@@ -228,8 +231,18 @@ final class DocumentIngestion(
     } yield chunks
 
   /**
+   * Before a document's stores change: make sure its registered hash matches no content until
+   * [[recordIngest]] sets the new one. Returns the entry as it was, if the document is registered.
+   */
+  private def markIncomplete(documentId: String): IO[Option[DocumentEntry]] =
+    documentRegistry.get(documentId).flatTap(
+      _.traverse_(entry => documentRegistry.put(entry.copy(contentHash = DocumentIngestion.IncompleteHash)))
+    )
+
+  /**
    * Ingest a document without permissions: chunk it once and hand exactly those chunks to llm4s
-   * (`RAG.ingestChunks`), which embeds and indexes them in both the vector and the keyword store.
+   * (`RAG.ingestChunks`), which embeds them and then replaces the document in both the vector
+   * and the keyword store.
    */
   private def ingestAndRegister(
     documentId: String,
@@ -241,11 +254,24 @@ final class DocumentIngestion(
     val collection = metadata.get("collection")
     for {
       chunks <- chunkContent(documentId, content, metadata, collection)
-      indexed <- pipelines.withCurrent(r => blockingResult(r.ingestChunks(documentId, chunks, metadata)))
+      indexed <- pipelines.withCurrent { r =>
+        for {
+          previous <- markIncomplete(documentId)
+          result <- IO.blocking(r.ingestChunks(documentId, chunks, metadata))
+          // When its rollback fails, llm4s returns a ProcessingError; after any other error (the
+          // embedding call's) the old version is intact. If restoring the entry fails, the
+          // document is only indexed again by the next upsert.
+          _ <- result match {
+            case Right(_) | Left(_: ProcessingError) => IO.unit
+            case Left(_) => previous.traverse_(documentRegistry.put).attempt
+          }
+          indexed <- blockingResult(result)
+        } yield indexed
+      }
       chunkCount = indexed.size
       _ <- recordIngest(
         documentId = documentId,
-        chunks = chunkInfos(documentId, collection, chunks, indexed),
+        chunks = chunkInfos(documentId, collection, chunks, indexed.map(_.id)),
         contentHash = contentHash,
         chunkCount = chunkCount,
         metadata = metadata,
@@ -288,8 +314,8 @@ final class DocumentIngestion(
   }
 
   /** The chunks llm4s indexed, as the chunk store keeps them: each under the id llm4s gave it. */
-  private def chunkInfos(documentId: String, collection: Option[String], chunks: Seq[DocumentChunk], indexed: Seq[IndexedChunk]): Seq[ChunkInfo] =
-    chunks.zip(indexed).map { case (chunk, stored) => toChunkInfo(stored.id, documentId, stored.index, collection, chunk) }
+  private def chunkInfos(documentId: String, collection: Option[String], chunks: Seq[DocumentChunk], ids: Seq[String]): Seq[ChunkInfo] =
+    chunks.zip(ids).map { case (chunk, id) => toChunkInfo(id, documentId, chunk.index, collection, chunk) }
 
   /**
    * A chunk as the chunk store keeps it, under the id llm4s indexed it as. Chunks of documents
@@ -342,8 +368,9 @@ final class DocumentIngestion(
 
   /**
    * Ingest into a collection: chunk the document once (with its collection's chunking, see
-   * [[chunkContent]]) and hand those chunks to llm4s (`RAG.ingestChunksWithPermissions`), which
-   * embeds them and writes them through the `SearchIndex`.
+   * [[chunkContent]]), embed the chunks, and hand them to llm4s's `SearchIndex.moveDocument`, which
+   * in one transaction writes them and deletes the document's old chunks from every collection.
+   * `RAG.ingestChunksWithPermissions` would keep the copies in other collections.
    */
   private def ingestIntoCollection(
     collectionPath: String,
@@ -357,16 +384,25 @@ final class DocumentIngestion(
     for {
       path <- DocumentIngestion.parsePath(collectionPath)
       chunks <- chunkContent(documentId, content, metadata, Some(path.value))
-      indexed <- pipelines.withCurrent { r =>
-        blockingResult(r.ingestChunksWithPermissions(path, documentId, chunks, metadata, readableBy))
+      embeddings <- pipelines.embed(chunks.map(_.content))
+      embedded = chunks.zip(embeddings).map { case (chunk, embedding) =>
+        ChunkWithEmbedding(
+          content = chunk.content,
+          embedding = embedding,
+          chunkIndex = chunk.index,
+          metadata = ChunkMetadata.toRecordMetadata(chunk.metadata)
+        )
       }
-      chunkCount = indexed.size
+      index <- IO.fromOption(pipelines.searchIndex)(new IllegalStateException("Ingesting into a collection needs a SearchIndex"))
+      _ <- markIncomplete(documentId)
+      ids <- blockingResult(index.moveDocument(path, documentId, embedded, metadata, readableBy))
+      chunkCount = ids.size
       // The registry records documents in the default collection with no collection, which is
       // how it has always represented "default" (see PgDocumentRegistry.listIdsByCollection).
       registeredCollection = Option.when(path.value != DefaultCollection)(path.value)
       _ <- recordIngest(
         documentId = documentId,
-        chunks = chunkInfos(documentId, registeredCollection, chunks, indexed),
+        chunks = chunkInfos(documentId, registeredCollection, chunks, ids),
         contentHash = contentHash,
         chunkCount = chunkCount,
         metadata = metadata ++ registeredCollection.map("collection" -> _),
@@ -384,8 +420,8 @@ final class DocumentIngestion(
    * Upsert a document with permission controls (idempotent create/update).
    *
    * The document is unchanged - and not re-indexed - only when its content hash, collection and
-   * access list all match the registry. Otherwise its vectors are deleted - from whichever
-   * collection holds them, so a move leaves no copy behind - and it is re-ingested.
+   * access list all match the registry. Otherwise it is re-ingested, which replaces it in
+   * whichever collection holds it (see [[ingestIntoCollection]]).
    *
    * @param sourceId the ingestion source upserting the document, recorded as its owner
    */
@@ -413,19 +449,8 @@ final class DocumentIngestion(
         // Content, collection and access list unchanged - skip re-indexing
         claimForSource(existing, sourceId).as(unchanged(documentId, existing.chunkCount, contentHash))
 
-      case (_, Some(_)) =>
-        // Changed - delete it wherever it is now (not only in the target collection, for a
-        // move), then re-index
-        deleteVectors(documentId) *>
-          chunkStore.deleteByDocument(documentId) *>
-          ingest("updated")
-
-      case (_, None) =>
-        // Not registered, but it may still have vectors written outside the registry - by an
-        // ingestion source before permission mode routed sources through collections - that
-        // startup migrated into the default collection. Remove them so it is not indexed twice.
-        deleteVectors(documentId) *>
-          ingest("created")
+      case (_, existing) =>
+        ingest(if (existing.isDefined) "updated" else "created")
     }
   }
 
@@ -479,6 +504,12 @@ object DocumentIngestion {
 
   /** Tika metadata kept on an uploaded document (lower-cased keys; `dc:` is dropped). */
   private val ExtractedMetadataKeys: Set[String] = Set("dc:title", "title", "dc:creator", "author")
+
+  /**
+   * The registered hash of a document whose stores are being changed, or were when an update was
+   * interrupted. No content hashes to it, so the next upsert indexes the document again.
+   */
+  val IncompleteHash: String = "incomplete"
 
   /** SHA-256 of the content, for change detection. */
   def contentHash(content: String): String =

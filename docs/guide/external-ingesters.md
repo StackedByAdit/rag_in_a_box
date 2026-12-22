@@ -114,6 +114,10 @@ The `contentHash` parameter enables efficient change detection:
 - If omitted, RAG in a Box computes one (hex SHA-256 of the content). The value is stored as
   given, so use one format consistently (the examples use `sha256:<hex>`)
 
+If an update fails, the previous version stays searchable unless the failure came after the new
+one was written. Send the document again: a document whose update stopped part way has the hash
+`incomplete`, so any upsert indexes it again.
+
 `source` names your ingester (default `api`): the prune below only removes documents of that
 source. Use the same `source` on every upsert and on `POST /sync`, and one per ingester. It may
 not be the name of a configured ingestion source (or `api:url` / `api:directory:*`): that is a
