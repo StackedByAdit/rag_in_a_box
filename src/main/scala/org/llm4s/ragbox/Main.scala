@@ -4,6 +4,7 @@ import cats.effect.{ExitCode, IO, IOApp, Resource}
 import cats.syntax.all._
 import com.comcast.ip4s._
 import org.http4s.ember.server.EmberServerBuilder
+import org.http4s.server.Server
 import org.typelevel.log4cats.LoggerFactory
 import org.typelevel.log4cats.slf4j.Slf4jFactory
 import org.typelevel.log4cats.Logger
@@ -87,10 +88,10 @@ object Main extends IOApp {
     } yield exitCode
   }
 
-  private def server(config: AppConfig): Resource[IO, Unit] = {
+  /** The running server; releasing it stops everything (order: DESIGN.md, "Startup and wiring"). */
+  private[ragbox] def server(config: AppConfig): Resource[IO, Server] = {
     for {
-      // Create supervisor for background tasks
-      supervisor <- Supervisor[IO]
+      _ <- Resource.onFinalize(logger.info("Shutdown complete."))
 
       // One connection pool for the whole application, created first and passed to every
       // database component (registries, chunk store, permission search index). Released last.
@@ -137,16 +138,18 @@ object Main extends IOApp {
         collectionConfigRegistry = Some(collectionConfigRegistry)
       )
 
+      // Background tasks use the pool and the app's components, so they end before those are released
+      supervisor <- Supervisor[IO]
+
       // Parse host and port
       host = Host.fromString(config.server.host).getOrElse(host"0.0.0.0")
       port = Port.fromInt(config.server.port).getOrElse(port"8080")
 
-      // Graceful shutdown configuration
+      // Released first: it stops accepting connections, then waits for open ones up to the timeout
       shutdownTimeout = config.production.shutdown.timeoutSeconds.seconds
-      drainConnectionsTime = config.production.shutdown.drainConnectionsSeconds.seconds
 
       // Start server with graceful shutdown (WebSocket-capable app: /ws)
-      _ <- EmberServerBuilder.default[IO]
+      server <- EmberServerBuilder.default[IO]
         .withHost(host)
         .withPort(port)
         .withHttpWebSocketApp(app.httpApp)
@@ -154,17 +157,12 @@ object Main extends IOApp {
         .build
         .evalTap(_ => logger.info(s"Server started on http://${config.server.host}:${config.server.port}"))
         .evalTap(_ => logEndpoints())
-        .evalTap(_ => runOnStartupIngestion(config, app.ingestionService))
+        // In the background: a long run must not hold up the schedule and session cleanup
+        .evalTap(_ => supervisor.supervise(runOnStartupIngestion(config, app.ingestionService)))
         .evalTap(_ => app.startBackgroundTasks(supervisor))
         .evalTap(_ => logger.info("Server ready. Press Ctrl+C to stop"))
-        .onFinalize(
-          logger.info("Initiating graceful shutdown...") *>
-          logger.info(s"Draining connections for ${drainConnectionsTime.toSeconds}s...") *>
-          IO.sleep(drainConnectionsTime) *>
-          logger.info("Connection drain complete. Shutting down server...") *>
-          logger.info("Shutdown complete.")
-        )
-    } yield ()
+      _ <- Resource.onFinalize(logger.info(s"Shutting down (waiting up to $shutdownTimeout for open connections)..."))
+    } yield server
   }
 
   /**
@@ -247,8 +245,8 @@ object Main extends IOApp {
   }
 
   /**
-   * Run ingestion on startup if configured. Never fails startup: a run another replica already
-   * holds is skipped, and a failed run is logged.
+   * Run ingestion on startup if configured. Never fails: a run another replica already holds is
+   * skipped, and a failed run is logged. A scheduled run due meanwhile is skipped.
    */
   private def runOnStartupIngestion(config: AppConfig, ingestionService: IngestionService): IO[Unit] = {
     if (config.ingestion.runOnStartup && config.ingestion.activeSources.isEmpty) {

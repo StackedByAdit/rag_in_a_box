@@ -486,8 +486,18 @@ answer is `413 Payload Too Large`.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `SHUTDOWN_TIMEOUT_SECONDS` | `30` | Max time for shutdown |
-| `SHUTDOWN_DRAIN_SECONDS` | `5` | Connection drain time |
+| `SHUTDOWN_TIMEOUT_SECONDS` | `30` | Longest wait for open connections on shutdown |
+
+On `SIGTERM` or Ctrl-C the server stops accepting connections at once and waits up to
+`SHUTDOWN_TIMEOUT_SECONDS` for the open ones to close (idle keep-alive and WebSocket connections
+included). It then cancels background tasks, including a running ingestion, and closes the
+database pool last.
+
+The server does not wait for a load balancer to stop sending traffic; do that before the
+`SIGTERM`. The Helm chart and the Kubernetes manifests have a 5 second `preStop` sleep for it.
+Whatever stops the server must allow for all of this before it kills the process: more than the
+`preStop` sleep plus `SHUTDOWN_TIMEOUT_SECONDS` (Kubernetes `terminationGracePeriodSeconds`, 45 in
+the chart and the manifests; Docker Compose `stop_grace_period`, 10 seconds by default).
 
 ---
 
@@ -532,6 +542,11 @@ INGEST_ALLOWED_ROOTS=/data/docs
 Source names must be unique: each source's documents are tracked by its name, so startup
 fails when two configured sources share one (including a HOCON source named `env-directory`
 while `INGEST_DIR` is set, and two unnamed sources of the same `type`, which are named after it).
+
+Startup ingestion runs in the background: the server answers requests, and `/health/ready` can
+report ready, before it has finished. A scheduled run that comes due meanwhile is skipped, and a
+failed startup run is logged without stopping the server. `GET /api/v1/ingest/status` shows its
+progress and result.
 
 ### Schedules
 

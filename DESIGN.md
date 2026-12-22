@@ -68,8 +68,14 @@ is planned, the [ROADMAP](ROADMAP.md); for how to extend it, [docs/EXTENDING.md]
    rate limiters) and assembles the routes; `RagboxApp.httpApp` is what Ember serves. Tests
    build the same `RagboxApp` over a Testcontainers database, so they exercise the real stack.
    It also starts the periodic check for runtime settings changed on other replicas.
-7. Background tasks under a `Supervisor`: the ingestion schedule and OAuth session cleanup.
-   Startup ingestion runs if configured.
+7. The Ember server starts listening.
+8. Background tasks start under a `Supervisor`: startup ingestion if configured, the ingestion
+   schedule and OAuth session cleanup. None of them holds up the others or readiness.
+
+On shutdown the server stops first: it accepts no new connections and waits up to
+`SHUTDOWN_TIMEOUT_SECONDS` for open ones. Then the background tasks are cancelled, the periodic
+settings check stops, and the connection pool closes last, so nothing uses it after that. There is
+no delay for load balancers in the server; the Kubernetes deployments have a `preStop` sleep.
 
 ## HTTP stack
 

@@ -27,7 +27,7 @@ spec:
         prometheus.io/port: "8080"
         prometheus.io/path: "/metrics"
     spec:
-      terminationGracePeriodSeconds: 35  # Slightly longer than SHUTDOWN_TIMEOUT
+      terminationGracePeriodSeconds: 45  # preStop sleep + SHUTDOWN_TIMEOUT_SECONDS, plus time to end ingestion and close the pool
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

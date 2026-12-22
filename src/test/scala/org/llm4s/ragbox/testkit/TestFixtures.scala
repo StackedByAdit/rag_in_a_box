@@ -94,7 +94,7 @@ object TestFixtures {
   val testProductionConfig: ProductionConfig = ProductionConfig(
     rateLimit = RateLimitConfig(enabled = false, maxRequests = 100, windowSeconds = 60),
     requestSize = RequestSizeConfig(enabled = false, maxBodySizeMb = 10),
-    shutdown = ShutdownConfig(timeoutSeconds = 30, drainConnectionsSeconds = 5),
+    shutdown = ShutdownConfig(timeoutSeconds = 30),
     cors = CorsConfig(allowedOrigins = Seq.empty, allowAllOrigins = true)
   )
 
