@@ -5,6 +5,7 @@ import type {
   ExperimentListResponse,
   CreateExperimentRequest,
   CreateExperimentResponse,
+  UpdateExperimentRequest,
   ExperimentOperationResponse,
   ExperimentResults,
   ExperimentStatus
@@ -72,6 +73,18 @@ export async function stopExperiment(id: string): Promise<ExperimentOperationRes
  */
 export async function archiveExperiment(id: string): Promise<ExperimentOperationResponse> {
   const response = await client.put<ExperimentOperationResponse>(`/experiments/${id}/archive`)
+  return response.data
+}
+
+/**
+ * Update a draft experiment. Only the fields in `request` change; `null` clears the description
+ * or the collection. Fails with 409 unless the experiment is a draft, 400 if the result is invalid.
+ */
+export async function updateExperiment(
+  id: string,
+  request: UpdateExperimentRequest
+): Promise<ExperimentOperationResponse> {
+  const response = await client.patch<ExperimentOperationResponse>(`/experiments/${id}`, request)
   return response.data
 }
 

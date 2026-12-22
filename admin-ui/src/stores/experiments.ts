@@ -1,10 +1,11 @@
 import { defineStore } from 'pinia'
-import { getErrorMessage } from '@/composables/useApiError'
+import { getErrorMessage, isAppError, isHttpStatus } from '@/composables/useApiError'
 import { ref, computed } from 'vue'
 import type {
   Experiment,
   ExperimentResults,
   CreateExperimentRequest,
+  UpdateExperimentRequest,
   ExperimentStatus
 } from '@/types/api'
 import * as experimentsApi from '@/api/experiments'
@@ -104,6 +105,46 @@ export const useExperimentsStore = defineStore('experiments', () => {
       return response.experiment
     } catch (e) {
       error.value = getErrorMessage(e)
+      return null
+    } finally {
+      loading.value = false
+    }
+  }
+
+  /** Replace the experiment in the list (and the open one) with its newer state. */
+  function replaceExperiment(updated: Experiment) {
+    const index = experiments.value.findIndex((e) => e.id === updated.id)
+    if (index !== -1) {
+      experiments.value[index] = updated
+    }
+    if (currentExperiment.value?.id === updated.id) {
+      currentExperiment.value = updated
+    }
+  }
+
+  /**
+   * Update a draft experiment (only the fields in `request` change). Returns the updated
+   * experiment, or null with `error` set to the server's message (400 invalid, 409 no longer
+   * a draft, 404 gone). A 409 carries the experiment's current state, which replaces the stale
+   * one in the list.
+   */
+  async function updateExperiment(id: string, request: UpdateExperimentRequest): Promise<Experiment | null> {
+    loading.value = true
+    error.value = null
+    try {
+      const response = await experimentsApi.updateExperiment(id, request)
+      if (response.success && response.experiment) {
+        replaceExperiment(response.experiment)
+        return response.experiment
+      }
+      error.value = response.message
+      return null
+    } catch (e) {
+      error.value = getErrorMessage(e)
+      if (isHttpStatus(e, 409) && isAppError(e)) {
+        const current = e.details?.experiment as Experiment | null | undefined
+        if (current?.id === id) replaceExperiment(current)
+      }
       return null
     } finally {
       loading.value = false
@@ -238,6 +279,7 @@ export const useExperimentsStore = defineStore('experiments', () => {
     fetchExperiment,
     fetchResults,
     createExperiment,
+    updateExperiment,
     startExperiment,
     stopExperiment,
     archiveExperiment,

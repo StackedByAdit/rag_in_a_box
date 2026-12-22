@@ -1,7 +1,14 @@
 <script setup lang="ts">
-import { onMounted, computed, ref } from 'vue'
+import { onMounted, computed, ref, watch } from 'vue'
 import { useExperimentsStore } from '@/stores/experiments'
-import type { ExperimentStatus, CreateExperimentRequest, ExperimentConfigSnapshot, Experiment } from '@/types/api'
+import type { ExperimentStatus, ExperimentConfigSnapshot, Experiment } from '@/types/api'
+import {
+  buildCreateRequest,
+  buildExperimentPatch,
+  emptyExperimentForm,
+  experimentToForm,
+  type ExperimentForm
+} from '@/composables/experimentForm'
 
 const experimentsStore = useExperimentsStore()
 
@@ -22,15 +29,25 @@ const statusFilter = computed({
   set: (value) => experimentsStore.setStatusFilter(value)
 })
 
-// Create dialog
-const createDialog = ref(false)
-const newExperiment = ref<CreateExperimentRequest>({
-  name: '',
-  description: '',
-  variantConfig: {},
-  baselineConfig: {},
-  trafficSplit: 0.5,
-  collection: ''
+// Create / edit dialog: one form for both. `editingExperiment` is set when editing a draft.
+const formDialog = ref(false)
+const editingExperiment = ref<Experiment | null>(null)
+const isEditing = computed(() => editingExperiment.value !== null)
+const form = ref<ExperimentForm>(emptyExperimentForm())
+
+// A dialog error belongs to the dialog: closing it (Cancel, Esc, click outside) must not leave
+// the message to show up in the page's alert
+watch(formDialog, (open) => {
+  if (!open) experimentsStore.clearError()
+})
+
+// What Save sends when editing: only the changed fields
+const patch = computed(() =>
+  editingExperiment.value ? buildExperimentPatch(editingExperiment.value, form.value) : null
+)
+const canSave = computed(() => {
+  if (!form.value.name.trim()) return false
+  return !isEditing.value || Object.keys(patch.value ?? {}).length > 0
 })
 
 // Results dialog
@@ -86,33 +103,26 @@ async function loadData() {
 }
 
 function openCreateDialog() {
-  newExperiment.value = {
-    name: '',
-    description: '',
-    variantConfig: {},
-    baselineConfig: {},
-    trafficSplit: 0.5,
-    collection: ''
-  }
-  createDialog.value = true
+  editingExperiment.value = null
+  form.value = emptyExperimentForm()
+  experimentsStore.clearError()
+  formDialog.value = true
 }
 
-async function createExperiment() {
-  const request = { ...newExperiment.value }
-  // Clean up empty optional fields
-  if (!request.description) delete request.description
-  if (!request.collection) delete request.collection
-  if (Object.keys(request.baselineConfig || {}).length === 0) delete request.baselineConfig
-  // A number field that was typed in and then emptied holds '', not a number
-  const variant: Record<string, unknown> = { ...request.variantConfig }
-  for (const key of ['topK', 'llmTemperature']) {
-    if (variant[key] === '') delete variant[key]
-  }
-  request.variantConfig = variant as typeof request.variantConfig
+function openEditDialog(experiment: Experiment) {
+  editingExperiment.value = experiment
+  form.value = experimentToForm(experiment)
+  experimentsStore.clearError()
+  formDialog.value = true
+}
 
-  const created = await experimentsStore.createExperiment(request)
-  if (created) {
-    createDialog.value = false
+async function saveExperiment() {
+  const editing = editingExperiment.value
+  const saved = editing
+    ? await experimentsStore.updateExperiment(editing.id, patch.value ?? {})
+    : await experimentsStore.createExperiment(buildCreateRequest(form.value))
+  if (saved) {
+    formDialog.value = false
   }
 }
 
@@ -189,7 +199,7 @@ onMounted(() => {
     </div>
 
     <!-- Error Alert -->
-    <v-alert v-if="error" type="error" class="mb-4" closable @click:close="experimentsStore.clearError()">
+    <v-alert v-if="error && !formDialog" type="error" class="mb-4" closable @click:close="experimentsStore.clearError()">
       {{ error }}
     </v-alert>
 
@@ -321,6 +331,18 @@ onMounted(() => {
         <template #append>
           <v-btn
             v-if="experiment.status === 'draft'"
+            color="primary"
+            size="small"
+            variant="text"
+            class="mr-2"
+            prepend-icon="mdi-pencil-outline"
+            data-testid="edit-experiment"
+            @click="openEditDialog(experiment)"
+          >
+            Edit
+          </v-btn>
+          <v-btn
+            v-if="experiment.status === 'draft'"
             color="success"
             size="small"
             variant="tonal"
@@ -396,13 +418,17 @@ onMounted(() => {
       </v-card-text>
     </v-card>
 
-    <!-- Create Experiment Dialog -->
-    <v-dialog v-model="createDialog" max-width="700">
-      <v-card>
-        <v-card-title>Create New Experiment</v-card-title>
+    <!-- Create / Edit Experiment Dialog -->
+    <v-dialog v-model="formDialog" max-width="700">
+      <v-card data-testid="experiment-dialog">
+        <v-card-title>{{ isEditing ? 'Edit Experiment' : 'Create New Experiment' }}</v-card-title>
         <v-card-text>
+          <v-alert v-if="error" type="error" class="mb-4" data-testid="experiment-form-error">
+            {{ error }}
+          </v-alert>
+
           <v-text-field
-            v-model="newExperiment.name"
+            v-model="form.name"
             label="Experiment Name"
             placeholder="e.g., Test higher topK"
             required
@@ -410,7 +436,7 @@ onMounted(() => {
           />
 
           <v-textarea
-            v-model="newExperiment.description"
+            v-model="form.description"
             label="Description (optional)"
             placeholder="Describe what you're testing and why"
             rows="2"
@@ -418,14 +444,14 @@ onMounted(() => {
           />
 
           <v-text-field
-            v-model="newExperiment.collection"
+            v-model="form.collection"
             label="Collection Filter (optional)"
             placeholder="Leave empty to apply to all collections"
             class="mb-4"
           />
 
           <v-slider
-            v-model="newExperiment.trafficSplit"
+            v-model="form.trafficSplit"
             label="Traffic Split (% to Variant)"
             :min="0.1"
             :max="0.9"
@@ -434,7 +460,7 @@ onMounted(() => {
             class="mb-4"
           >
             <template v-slot:append>
-              <span class="text-body-2">{{ Math.round((newExperiment.trafficSplit || 0.5) * 100) }}%</span>
+              <span class="text-body-2">{{ Math.round((form.trafficSplit || 0.5) * 100) }}%</span>
             </template>
           </v-slider>
 
@@ -446,7 +472,7 @@ onMounted(() => {
           <v-row>
             <v-col cols="12" md="3">
               <v-text-field
-                v-model.number="newExperiment.variantConfig!.topK"
+                v-model.number="form.variantConfig.topK"
                 label="Top K"
                 type="number"
                 placeholder="5"
@@ -455,7 +481,7 @@ onMounted(() => {
             </v-col>
             <v-col cols="12" md="3">
               <v-text-field
-                v-model.number="newExperiment.variantConfig!.llmTemperature"
+                v-model.number="form.variantConfig.llmTemperature"
                 label="LLM Temperature"
                 type="number"
                 min="0"
@@ -468,7 +494,7 @@ onMounted(() => {
             </v-col>
             <v-col cols="12" md="3">
               <v-select
-                v-model="newExperiment.variantConfig!.fusionStrategy"
+                v-model="form.variantConfig.fusionStrategy"
                 label="Fusion Strategy"
                 :items="['rrf', 'weighted', 'vector_only', 'keyword_only']"
                 density="compact"
@@ -477,7 +503,7 @@ onMounted(() => {
             </v-col>
             <v-col cols="12" md="3">
               <v-select
-                v-model="newExperiment.variantConfig!.reranking"
+                v-model="form.variantConfig.reranking"
                 label="Reranking"
                 :items="['none', 'cohere', 'llm']"
                 density="compact"
@@ -486,7 +512,7 @@ onMounted(() => {
             </v-col>
             <v-col cols="12">
               <v-textarea
-                v-model="newExperiment.variantConfig!.systemPrompt"
+                v-model="form.variantConfig.systemPrompt"
                 label="System Prompt"
                 rows="2"
                 auto-grow
@@ -502,14 +528,15 @@ onMounted(() => {
 
         <v-card-actions>
           <v-spacer />
-          <v-btn variant="text" @click="createDialog = false">Cancel</v-btn>
+          <v-btn variant="text" @click="formDialog = false">Cancel</v-btn>
           <v-btn
             color="primary"
             variant="elevated"
-            @click="createExperiment"
-            :disabled="!newExperiment.name"
+            @click="saveExperiment"
+            :disabled="!canSave"
+            data-testid="save-experiment"
           >
-            Create Experiment
+            {{ isEditing ? 'Save Changes' : 'Create Experiment' }}
           </v-btn>
         </v-card-actions>
       </v-card>
