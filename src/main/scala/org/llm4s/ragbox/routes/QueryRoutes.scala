@@ -41,7 +41,7 @@ object QueryRoutes {
         // Validate query input
         validation = InputValidation.validateQuery(body.question)
         response <- InputValidation.toResponse(validation)
-          .orElse(overridesError(body))
+          .orElse(settingsError(body))
           .orElse(Authz.patternDenied(principal, body.collection.getOrElse("*"))) match {
           case Some(errorResponse) => errorResponse
           case None =>
@@ -72,6 +72,7 @@ object QueryRoutes {
         // Validate query input
         validation = InputValidation.validateQuery(body.query)
         response <- InputValidation.toResponse(validation)
+          .orElse(topKError("topK", body.topK))
           .orElse(Authz.patternDenied(principal, body.collection.getOrElse("*"))) match {
           case Some(errorResponse) => errorResponse
           case None =>
@@ -88,7 +89,7 @@ object QueryRoutes {
         // Validate query input
         validation = InputValidation.validateQuery(body.question)
         response <- InputValidation.toResponse(validation)
-          .orElse(overridesError(body))
+          .orElse(settingsError(body))
           .orElse(Authz.patternDenied(principal, body.collection.getOrElse("*"))) match {
           case Some(errorResponse) => errorResponse
           case None =>
@@ -132,15 +133,19 @@ object QueryRoutes {
     includeMetadata: Boolean = true
   )
 
-  /** 400 for an override out of range: `llmTemperature` outside 0 to 2, `similarityThreshold` outside 0 to 1. */
-  private def overridesError(body: QueryRequest): Option[IO[Response[IO]]] =
-    body.overrides.flatMap { o =>
+  /** 400 for a `topK` below 1, which llm4s refuses. */
+  private def topKError(field: String, topK: Option[Int]): Option[IO[Response[IO]]] =
+    topK.filter(_ < 1).map(k => BadRequest(ErrorResponse.badRequest(s"$field must be at least 1 (got $k)").asJson))
+
+  /** 400 for a setting out of range: `topK` below 1, `llmTemperature` outside 0 to 2, `similarityThreshold` outside 0 to 1. */
+  private def settingsError(body: QueryRequest): Option[IO[Response[IO]]] =
+    topKError("topK", body.topK).orElse(topKError("overrides.topK", body.overrides.flatMap(_.topK))).orElse(body.overrides.flatMap { o =>
       o.llmTemperature.collect {
         case t if t.isNaN || t < 0 || t > 2 => s"overrides.llmTemperature must be between 0 and 2 (got $t)"
       }.orElse(o.similarityThreshold.collect {
         case t if t.isNaN || t < 0 || t > 1 => s"overrides.similarityThreshold must be between 0 and 1 (got $t)"
       })
-    }.map(message => BadRequest(ErrorResponse.badRequest(message).asJson))
+    }.map(message => BadRequest(ErrorResponse.badRequest(message).asJson)))
 
   /**
    * Plan a query: assign it to an experiment group if an experiment applies (see
@@ -169,7 +174,7 @@ object QueryRoutes {
           fusionStrategy = Some(settings.fusionStrategy),
           systemPrompt = Some(settings.systemPrompt),
           llmTemperature = Some(overrides.llmTemperature.getOrElse(current.llmTemperature)),
-          similarityThreshold = overrides.similarityThreshold,
+          similarityThreshold = overrides.similarityThreshold.filter(_ => settings.fusionStrategy != "keyword_only"),
           rrfK = Option.when(settings.fusionStrategy == "rrf")(settings.rrfK),
           reranking = Some(settings.reranking.normalizedStrategy.getOrElse(settings.reranking.strategy)),
           searchMode = Some(QueryConfigSnapshot.HybridSearch)

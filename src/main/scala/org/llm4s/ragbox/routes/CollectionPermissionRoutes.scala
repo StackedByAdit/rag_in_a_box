@@ -160,7 +160,7 @@ object CollectionPermissionRoutes {
     // GET /api/v1/collections/{path} - Get collection by path. Nested paths may be written with
     // raw or encoded slashes (`eng/backend`, `eng%2Fbackend`): see CollectionRoute.
     case GET -> "api" /: "v1" /: "collections" /: CollectionRoute.Bare(pathStr) as principal =>
-      ifVisible(collectionStore, principalStore, principal, pathStr)(getCollection(collectionStore, pathStr))
+      ifVisible(collectionStore, principalStore, principal, pathStr)(getCollection(collectionStore, pathStr, _))
 
     // PUT /api/v1/collections/{path}/permissions - Update collection permissions
     case (req @ PUT -> "api" /: "v1" /: "collections" /: CollectionRoute.Permissions(pathStr)) as _ =>
@@ -169,7 +169,12 @@ object CollectionPermissionRoutes {
         path <- parsePath(pathStr)
         _ <- requireCollection(collectionStore, path)
         queryableBy <- RAGService.resolvePrincipals(body.queryableBy, principalStore)
-        updated <- store(collectionStore.updatePermissions(path, queryableBy))
+        // An empty list is the API's way to make a collection public
+        visibility = queryableBy.toList match {
+          case Nil => Visibility.Public
+          case first :: rest => Visibility.restrictedTo(first, rest*)
+        }
+        updated <- store(collectionStore.updateVisibility(path, visibility))
         response <- Ok(toResponse(updated).asJson)
       } yield response
 
@@ -180,11 +185,11 @@ object CollectionPermissionRoutes {
 
     // GET /api/v1/collections/{path}/stats - Get collection statistics
     case GET -> "api" /: "v1" /: "collections" /: CollectionRoute.Stats(pathStr) as principal =>
-      ifVisible(collectionStore, principalStore, principal, pathStr) {
+      ifVisible(collectionStore, principalStore, principal, pathStr) { reader =>
         for {
           path <- parsePath(pathStr)
           _ <- requireCollection(collectionStore, path)
-          stats <- store(collectionStore.stats(path))
+          stats <- store(reader.fold(collectionStore.stats(path))(collectionStore.stats(path, _)))
           response <- Ok(CollectionStatsResponse(path = pathStr, documentCount = stats.documentCount, chunkCount = stats.chunkCount).asJson)
         } yield response
       }
@@ -206,24 +211,29 @@ object CollectionPermissionRoutes {
         store(collectionStore.findAccessible(auth, pattern))
       }.map(_.filter(c => principal.canAccessCollection(c.path.value)))
 
-  /** Run `operation` if `principal` may see collection `path`, else 404 (existence is not revealed). */
+  /**
+   * Run `operation` if `principal` may see collection `path`, else 404 (existence is not revealed).
+   * It is given the authorization to read the collection with; None for an administrator, who
+   * reads everything.
+   */
   private def ifVisible(
     collectionStore: CollectionStore,
     principalStore: PrincipalStore,
     principal: Principal,
     path: String
-  )(operation: => IO[Response[IO]]): IO[Response[IO]] =
-    if (principal.isAdmin) operation
+  )(operation: Option[UserAuthorization] => IO[Response[IO]]): IO[Response[IO]] =
+    if (principal.isAdmin) operation(None)
     else
       visibleCollections(collectionStore, principalStore, principal, CollectionPattern.All).flatMap { visible =>
-        if (visible.exists(_.path.value == path)) operation
+        if (visible.exists(_.path.value == path))
+          PermissionContext.authorization(principal, principalStore).flatMap(auth => operation(Some(auth)))
         else NotFound(ErrorResponse.notFound(s"Collection not found: $path").asJson)
       }
 
-  private def getCollection(collectionStore: CollectionStore, pathStr: String): IO[Response[IO]] =
+  private def getCollection(collectionStore: CollectionStore, pathStr: String, reader: Option[UserAuthorization]): IO[Response[IO]] =
     for {
       path <- parsePath(pathStr)
-      collection <- store(collectionStore.get(path))
+      collection <- store(reader.fold(collectionStore.get(path))(collectionStore.get(path, _)))
       response <- collection match {
         case Some(coll) => Ok(toResponse(coll).asJson)
         case None => NotFound(ErrorResponse.notFound(s"Collection not found: $pathStr").asJson)

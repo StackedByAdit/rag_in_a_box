@@ -382,8 +382,9 @@ class IngestionService(
    * read failure that does not name its document skips removal for the run.
    *
    * @param sourceId the owner recorded for the documents; removal only considers its documents
+   * @param loader   read once, then closed (an S3 loader holds a client)
    */
-  private def syncSource(
+  private[ingestion] def syncSource(
     sourceId: String,
     sourceName: String,
     sourceType: String,
@@ -391,7 +392,7 @@ class IngestionService(
     removeUnlisted: Boolean,
     startTime: Instant
   ): IO[IngestionResult] =
-    for {
+    (for {
       results <- IO.blocking(loader.load())
       state <- {
         def loop(state: SyncState): IO[SyncState] =
@@ -406,6 +407,7 @@ class IngestionService(
               }
             case Some(failure: LoadResult.Failure) =>
               loop(failure.documentId.fold(state.copy(unnamedFailures = state.unnamedFailures + 1))(state.seen).fail)
+            case Some(LoadResult.Unchanged(_, documentId)) => loop(state.seen(documentId).record("unchanged"))
             case Some(_: LoadResult.Skipped) => loop(state)
             case Some(LoadResult.ListingFailure(source, error)) =>
               IO.raiseError(new RuntimeException(s"Could not list $source: ${error.message}"))
@@ -420,7 +422,7 @@ class IngestionService(
               "do not name their document, so any unlisted document could be one of them"
           )).as(0)
         else removeUnlistedDocuments(sourceId, state.seenIds)
-    } yield state.toResult(sourceName, sourceType, startTime, deleted)
+    } yield state.toResult(sourceName, sourceType, startTime, deleted)).guarantee(IO.blocking(loader.close()))
 
   /** Delete the documents `sourceId` owns that are not in `seenIds`; returns how many were deleted. */
   private def removeUnlistedDocuments(sourceId: String, seenIds: Set[String]): IO[Int] =

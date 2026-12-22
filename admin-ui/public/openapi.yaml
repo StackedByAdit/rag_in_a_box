@@ -606,8 +606,8 @@ paths:
       summary: Upload a file
       description: |
         Auth: authenticated; access tokens need `documents:write` and access to the collection.
-        Text is extracted with llm4s's Apache Tika extractor (PDF, DOCX, HTML, Markdown, plain
-        text, …) and ingested like `POST /api/v1/documents`. The body size limit is
+        Text is extracted with llm4s's document extractor (PDF, DOCX, HTML, Markdown, JSON, XML,
+        CSV, plain text) and ingested like `POST /api/v1/documents`. The body size limit is
         `MAX_BODY_SIZE_MB`.
       requestBody:
         required: true
@@ -3374,6 +3374,7 @@ components:
       properties:
         topK:
           type: integer
+          minimum: 1
         fusionStrategy:
           type: string
         systemPrompt:
@@ -3391,7 +3392,8 @@ components:
             Minimum vector (cosine) similarity of a retrieved chunk. Chunks below it are neither
             sent to the LLM nor returned. Compared with the chunk's vector similarity, not with
             `score` (whose scale depends on the fusion strategy); chunks found by keyword search
-            only are kept.
+            only have no similarity and are dropped. 0 is no threshold. Does not apply with
+            `keyword_only` fusion, which computes no similarities.
     QueryRequest:
       type: object
       required: [question]
@@ -3403,6 +3405,7 @@ components:
           description: Collection or pattern (`*`, `eng/*`, `eng/**`)
         topK:
           type: integer
+          minimum: 1
         includeMetadata:
           type: boolean
           default: true
@@ -3418,6 +3421,10 @@ components:
           type: string
         score:
           type: number
+          description: |
+            What ranked the chunk; the scale depends on the fusion strategy and reranking. With
+            `vector_only` fusion and no reranking it is the vector (cosine) similarity, 0 to 1, as
+            `similarityThreshold` is.
         metadata:
           $ref: '#/components/schemas/Metadata'
         documentId:
@@ -3438,10 +3445,17 @@ components:
       properties:
         answer:
           type: string
+          description: A fixed "nothing relevant" text, without an LLM call, when no chunk was found
         contexts:
           type: array
+          description: The chunks the answer was generated from, in the order the LLM was given them
           items:
             $ref: '#/components/schemas/ContextItem'
+        citations:
+          type: array
+          description: The contexts the answer cites as `[n]`, numbered from 1 (`1` is `contexts[0]`)
+          items:
+            type: integer
         usage:
           $ref: '#/components/schemas/UsageInfo'
         queryId:
@@ -3476,6 +3490,7 @@ components:
           type: string
         topK:
           type: integer
+          minimum: 1
         collection:
           type: string
     SearchResponse:
@@ -4306,7 +4321,7 @@ components:
             similarityThreshold:
               type: number
               nullable: true
-              description: The minimum chunk similarity the query applied (null when none)
+              description: The minimum chunk similarity the query applied (null when none, or with keyword_only fusion)
             rrfK:
               type: integer
               nullable: true

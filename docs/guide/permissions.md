@@ -343,8 +343,8 @@ All principal endpoints are admin-only.
 | `/api/v1/collections` | POST | admin | Create collection |
 | `/api/v1/collections` | GET | any (`documents:read` for tokens) | Names of the collections that hold documents and that the caller may see: `{"collections": ["default", "docs/internal"]}` |
 | `/api/v1/collections/accessible?pattern=` | GET | any | Collection objects the caller may query: `{"collections": [...]}` |
-| `/api/v1/collections/{path}` | GET | any (hidden collections answer `404`) | Collection details (nested paths may be written with `/`) |
-| `/api/v1/collections/{path}/stats` | GET | any (hidden collections answer `404`) | `{"path", "documentCount", "chunkCount"}` |
+| `/api/v1/collections/{path}` | GET | any (hidden collections answer `404`) | Collection details (nested paths may be written with `/`). To anyone but an administrator, `queryableBy` lists only the caller's own principals |
+| `/api/v1/collections/{path}/stats` | GET | any (hidden collections answer `404`) | `{"path", "documentCount", "chunkCount"}`, counting what the caller may read |
 | `/api/v1/collections/{path}/permissions` | PUT | admin | Replace `queryableBy` |
 | `/api/v1/collections/{path}` | DELETE | admin | Delete collection (`204`) |
 

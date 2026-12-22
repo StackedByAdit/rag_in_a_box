@@ -23,7 +23,7 @@ Ingest documents from Amazon S3 with multi-format support.
 
 S3 ingestion allows you to automatically pull documents from AWS S3 buckets for indexing. It supports:
 
-- **Multi-format extraction**: PDF, DOCX, DOC, HTML, Markdown, and more
+- **Multi-format extraction**: PDF, DOCX, HTML, Markdown, and more
 - **Incremental sync**: only changed files are re-indexed (by content hash, which persists across restarts), and files removed from the bucket are removed from the index
 - **Flexible authentication**: IAM roles, environment variables, or explicit credentials
 - **Pattern filtering**: Include only specific file types
@@ -31,20 +31,22 @@ S3 ingestion allows you to automatically pull documents from AWS S3 buckets for 
 ## Supported File Formats
 
 The S3 source uses llm4s's `S3Loader`, which extracts text with llm4s's document extraction
-(Apache PDFBox, POI and Tika). Only objects whose extension matches `patterns` are loaded:
+(Apache PDFBox, POI and jsoup). Only objects whose extension matches `patterns` are loaded:
 
 | Format | Extensions | Extraction |
 |--------|------------|------------|
 | **PDF** | `.pdf` | Apache PDFBox |
 | **Word (Modern)** | `.docx` | Apache POI |
-| **Word (Legacy)** | `.doc` | Apache Tika |
 | **Markdown** | `.md`, `.markdown` | Native |
 | **Plain Text** | `.txt` | Native |
-| **HTML** | `.html`, `.htm` | Tika |
+| **HTML** | `.html`, `.htm` | jsoup (the page's text, without markup) |
 | **JSON** | `.json` | Native |
 | **XML** | `.xml` | Native |
 | **CSV** | `.csv` | Native |
 | **RST** | `.rst` | Native |
+
+Legacy Word files (`.doc`) and PDFs without a text layer (scans) cannot be read; the sync reports them
+as failed. Convert them first (DOCX, or a PDF with OCR text).
 
 ## Quick Start
 
@@ -134,7 +136,7 @@ export AWS_REGION=us-east-1
 
 If not specified, the following patterns are used:
 ```hocon
-patterns = ["*.md", "*.txt", "*.pdf", "*.docx", "*.doc", "*.json", "*.xml", "*.html", "*.csv"]
+patterns = ["*.md", "*.txt", "*.pdf", "*.docx", "*.json", "*.xml", "*.html", "*.csv"]
 ```
 
 ## Full Example

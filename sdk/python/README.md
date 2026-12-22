@@ -74,7 +74,7 @@ except RagBoxError as e:
 ## Uploading Files
 
 `upload_file` sends a file to `POST /api/v1/documents/upload`; the server extracts the text
-(PDF, DOCX, HTML, Markdown, plain text - anything Apache Tika reads):
+(PDF, DOCX, HTML, Markdown, JSON, XML, CSV, plain text):
 
 ```python
 result = client.upload_file("handbook.pdf", collection="hr", metadata={"source": "intranet"})
@@ -163,7 +163,7 @@ client = RagBoxClient(base_url="http://localhost:8080", timeout=30, api_key=None
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `query(question, top_k, collection, include_metadata, similarity_threshold, temperature)` | `POST /api/v1/query` | Query with answer generation; `QueryResult.query_id` is the query-log id |
+| `query(question, top_k, collection, include_metadata, similarity_threshold, temperature)` | `POST /api/v1/query` | Query with answer generation; `QueryResult.query_id` is the query-log id, `QueryResult.citations` the numbers (from 1) of the contexts the answer cites |
 | `feedback(query_id, rating, comment, relevant_chunks)` | `POST /api/v1/feedback` | Rate one of your queries' answers |
 | `search(query, top_k, collection)` | `POST /api/v1/search` | Search without LLM |
 

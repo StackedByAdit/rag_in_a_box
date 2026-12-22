@@ -175,6 +175,7 @@ def test_query_parses_contexts_and_usage(client):
             "answer": "42",
             "contexts": [{"content": "c", "score": 0.9, "metadata": {}, "documentId": "d1", "chunkIndex": 0}],
             "usage": {"promptTokens": 10, "completionTokens": 5, "totalTokens": 15},
+            "citations": [1],
         },
         match=[matchers.json_params_matcher({"question": "q?", "topK": 3})],
     )
@@ -182,6 +183,7 @@ def test_query_parses_contexts_and_usage(client):
     assert result.answer == "42"
     assert result.contexts[0].document_id == "d1"
     assert result.total_tokens == 15
+    assert result.citations == [1]
 
 
 @responses.activate

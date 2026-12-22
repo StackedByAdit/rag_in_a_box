@@ -69,7 +69,7 @@ function onFileSelect(e: Event) {
 
 // Files are uploaded as-is and their text is extracted on the server (Apache Tika via llm4s),
 // so binary formats such as PDF and DOCX work too. Unsupported content is reported per file.
-const acceptedExtensions = '.pdf,.docx,.doc,.txt,.md,.markdown,.json,.yaml,.yml,.xml,.csv,.html,.htm,.rtf,.odt,.pptx,.xlsx'
+const acceptedExtensions = '.pdf,.docx,.txt,.md,.markdown,.json,.yaml,.yml,.xml,.csv,.html,.htm'
 
 function addFiles(newFiles: File[]) {
   files.value = [...files.value, ...newFiles]
@@ -315,7 +315,7 @@ function formatFileSize(bytes: number): string {
               <p class="text-h6 mt-4">Drag & drop files here</p>
               <p class="text-body-2 text-grey">or click to browse</p>
               <p class="text-caption text-grey mt-2">
-                PDF, Word (.docx), HTML, Markdown, plain text and other formats Apache Tika can read
+                PDF, Word (.docx), HTML, Markdown, JSON, XML, CSV and plain text
               </p>
             </div>
 

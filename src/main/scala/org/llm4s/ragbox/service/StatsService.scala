@@ -18,11 +18,24 @@ final class StatsService(pipelines: RagPipelines, documentRegistry: DocumentRegi
   /** Document, chunk and vector counts, and each collection's document and chunk counts. */
   def getStats: IO[StatsResponse] =
     for {
-      stats <- pipelines.withCurrent(r => blockingResult(r.stats))
+      vectors <- vectorCount
       docCount <- documentRegistry.count()
       chunkCount <- chunkStore.count()
       collections <- getCollectionStats
-    } yield StatsResponse(documentCount = docCount, chunkCount = chunkCount, vectorCount = stats.vectorCount, collections = collections)
+    } yield StatsResponse(documentCount = docCount, chunkCount = chunkCount, vectorCount = vectors, collections = collections)
+
+  /**
+   * The vectors llm4s stores. In permission mode llm4s refuses `RAG.stats` and counts by
+   * collection, which every vector there belongs to.
+   */
+  private def vectorCount: IO[Long] = pipelines.searchIndex match {
+    case None => pipelines.withCurrent(r => blockingResult(r.stats)).map(_.vectorCount)
+    // shortcut: one count query per collection; ask llm4s for a grouped count if thousands of collections make it slow
+    case Some(index) =>
+      blockingResult(index.collections.list())
+        .flatMap(_.traverse(c => blockingResult(index.collections.countChunks(c.path))))
+        .map(_.sum)
+  }
 
   /** Document and chunk count of each collection ("default": documents without one). */
   def getCollectionStats: IO[Seq[CollectionStats]] =

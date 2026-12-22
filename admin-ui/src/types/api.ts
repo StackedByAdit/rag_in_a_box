@@ -563,6 +563,8 @@ export interface QueryMetrics {
 export interface QueryResponse {
   answer: string
   contexts: ContextItem[]
+  /** The contexts the answer cites as `[n]`, numbered from 1 */
+  citations: number[]
   usage?: UsageInfo | null
   metrics?: QueryMetrics | null
   /** The query-log id, for POST /feedback (only its asker, or an admin, may rate it) */
@@ -635,6 +637,7 @@ export interface QueryChunkEvent extends QueryStreamEvent {
 export interface QueryAnswerEvent extends QueryStreamEvent {
   event: 'answer'
   answer: string
+  citations: number[]
 }
 
 export interface QueryUsageEvent extends QueryStreamEvent {

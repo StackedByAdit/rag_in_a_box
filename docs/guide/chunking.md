@@ -99,6 +99,10 @@ returns the id it stored each chunk under - `<documentId>-chunk-<n>`, or
 `coll-<collectionId>-<documentId>-chunk-<n>` in permission mode - and the chunk store uses those
 ids, so a search result's id matches a chunk in the chunk store.
 
+Documents that have not changed are not chunked again, so a change of chunking (your settings, or
+llm4s's chunkers in a new release) reaches them only when they are
+[re-indexed](../production-deployment.md#re-indexing).
+
 ## Configuration
 
 ### Basic Settings

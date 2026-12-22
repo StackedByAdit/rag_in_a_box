@@ -86,6 +86,7 @@ class MockCollectionStore extends CollectionStore:
         else Right(coll.queryableBy.exists(auth.principalIds.contains))
       case None => Right(false)
 
+  @annotation.nowarn("cat=deprecation")
   override def updatePermissions(path: CollectionPath, queryableBy: Set[PrincipalId]): Result[Collection] =
     collections.get(path) match
       case Some(coll) =>
@@ -104,6 +105,7 @@ class MockCollectionStore extends CollectionStore:
       case None =>
         Left(MockError(s"Collection not found: ${path.value}"))
 
+  @annotation.nowarn("cat=deprecation")
   override def getEffectivePermissions(path: CollectionPath): Result[Set[PrincipalId]] =
     // Simplified: just return direct permissions
     collections.get(path) match
@@ -125,6 +127,12 @@ class MockCollectionStore extends CollectionStore:
 
   override def countChunks(path: CollectionPath): Result[Long] =
     Right(0L)
+
+  override def countDocuments(path: CollectionPath, auth: UserAuthorization): Result[Long] =
+    visible(path, auth).map(_ => 0L)
+
+  override def countChunks(path: CollectionPath, auth: UserAuthorization): Result[Long] =
+    visible(path, auth).map(_ => 0L)
 
   // Test helper methods
 

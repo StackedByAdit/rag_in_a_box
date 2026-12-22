@@ -82,8 +82,8 @@ POST /api/v1/documents/upload
 **Auth:** As [Upload Document](#upload).
 
 Upload a file as `multipart/form-data`. Its text is extracted with llm4s's
-`TikaDocumentExtractor` (Apache Tika), so PDF, DOCX, HTML, Markdown, plain text and other
-formats Tika reads are supported; the document is then ingested exactly like
+`TikaDocumentExtractor`: PDF, DOCX, HTML, Markdown, JSON, XML, CSV and plain text are supported
+(not `.doc`, `.pptx`, `.xlsx` or scanned PDFs); the document is then ingested exactly like
 [Upload Document](#upload).
 
 ### Form Fields

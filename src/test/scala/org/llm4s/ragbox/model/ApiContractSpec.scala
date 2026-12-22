@@ -232,7 +232,8 @@ class ApiContractSpec extends AnyFlatSpec with Matchers {
     entry("UsageInfo", UsageInfo(1200, 80, 1280)),
     entry("QueryResponse", QueryResponse(
       answer = "An answer.", contexts = Seq(contextItem), usage = Some(UsageInfo(1200, 80, 1280)),
-      metrics = Some(queryMetrics), queryId = Some("5f0c7a9e-1b2d-4c3e-8f40-123456789abc")
+      metrics = Some(queryMetrics), queryId = Some("5f0c7a9e-1b2d-4c3e-8f40-123456789abc"),
+      citations = Seq(1)
     )),
     // Analytics: the query log (GET /analytics/queries, /analytics/queries/{id})
     entry("QueryConfigSnapshot", queryConfigSnapshot),

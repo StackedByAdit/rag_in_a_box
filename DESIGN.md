@@ -44,7 +44,7 @@ is planned, the [ROADMAP](ROADMAP.md); for how to extend it, [docs/EXTENDING.md]
 | Language, runtime | Scala 3.7, Java 21 |
 | HTTP | http4s (Ember server and client), circe |
 | Effects | cats-effect 3 (`IO`, `Resource`, `Supervisor`) |
-| RAG | llm4s 1.0.0 (`llm4s-rag` plus the OpenAI, Anthropic, Voyage and Ollama provider modules) |
+| RAG | llm4s 1.1.0 (`llm4s-rag` plus the OpenAI, Anthropic, Voyage and Ollama provider modules) |
 | Database | PostgreSQL 15+ with pgvector; plain JDBC over HikariCP; Flyway migrations |
 | Admin UI | Vue 3, Vuetify 3, Pinia, Vite, Swagger UI (served at `/admin`) |
 | Tests | ScalaTest, Testcontainers (PostgreSQL, Keycloak), Vitest, Playwright |
@@ -183,15 +183,15 @@ or plain path, so routes never branch on the mode.
   pooled pipeline, with the call's own top-K and completion options (the temperature), inside
   `QueryMetricsTracing.collect`, which attributes llm4s trace events (stage durations, embedding
   usage, completion usage, cost) to the request. The query log records latency per stage, tokens,
-  cost, the experiment variant and failures. A query with a similarity threshold is the one
-  answer ragbox composes itself (retrieve, filter, then the answer LLM), as llm4s has no hook
-  between retrieval and the answer.
+  cost, the experiment variant and failures. A similarity threshold is llm4s's
+  `RAGQueryOptions.minScore`; `QueryService` converts it from the API's cosine to llm4s's
+  `(1 + cosine) / 2`, and vector-only scores back.
 - **Chat**: the same call, with the session's recent messages (`RAG_CHAT_HISTORY_MESSAGES`) as
   its `history`.
 - **Streaming**: `/query/stream` and the chat message stream use the `...Streaming` form of the
   call: llm4s hands over the contexts before the model is called, then each piece of the answer
   as the provider sends it, and ragbox forwards them as Server-Sent Events.
-- **Uploads**: `TikaDocumentExtractor` extracts text from PDF, DOCX, HTML and other formats.
+- **Uploads**: `TikaDocumentExtractor` extracts text from PDF, DOCX, HTML and text formats.
 - All llm4s calls are synchronous, so they run on the blocking pool (`IO.blocking`, or
   `IO.interruptible` for a stream, so a client that disconnects ends the model call).
 

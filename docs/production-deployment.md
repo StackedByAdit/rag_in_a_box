@@ -538,3 +538,22 @@ docker compose down
 docker compose pull
 docker compose up -d
 ```
+
+### Re-indexing
+
+The release that moves to llm4s 1.1.0 chunks text and extracts HTML differently. Existing documents
+keep working as they are, but unchanged documents are skipped by content hash, so to index them the
+new way you must delete them and ingest them again. This calls the embedding provider for every
+document, and searches find nothing until the documents are back:
+
+1. Back up the database. Documents added through the API or upload are not kept anywhere else in
+   their original form: make sure you can send them again.
+2. Delete the documents: `DELETE /api/v1/documents?all=true` (administrators only; collections and
+   their permissions are kept), or a batch at a time with `documentIds`.
+3. Run the configured sources (`POST /api/v1/ingest/run`), and send the other documents again.
+
+After the same upgrade, check that:
+
+- API clients that set `similarityThreshold` expect chunks found by keyword search only to be
+  dropped (they used to be kept).
+- custom `systemPrompt`s ask for `[n]` citations, if you want them.

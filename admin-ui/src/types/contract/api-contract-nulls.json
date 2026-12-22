@@ -739,6 +739,9 @@
   },
   "QueryResponse" : {
     "answer" : "An answer.",
+    "citations" : [
+      1
+    ],
     "contexts" : [
       {
         "chunkIndex" : 0,

@@ -48,7 +48,7 @@ object AnswerSse {
           Stream.emit(format("chunk", QueryChunkEvent(text).asJson))
         case Right(AnswerEvent.Completed(answer)) =>
           Stream.exec(elapsedMs.flatMap(onCompleted(answer, _))) ++
-            Stream.emit(format("answer", QueryAnswerEvent(answer.answer).asJson)) ++
+            Stream.emit(format("answer", QueryAnswerEvent(answer.answer, answer.citations).asJson)) ++
             Stream.emits(answer.usage.toSeq.map(usage => format("usage", QueryUsageEvent(usage).asJson))) ++
             Stream.emit(format("complete", QueryCompleteEvent(queryId, answer.contexts.size).asJson))
         case Left(e) =>
