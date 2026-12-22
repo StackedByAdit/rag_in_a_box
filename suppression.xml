@@ -20,25 +20,4 @@
         </suppress>
     -->
 
-    <!-- Scala library false positives -->
-    <suppress>
-        <notes>
-            False positive - Scala library is not vulnerable to this CVE.
-            This CVE applies to a different Scala component.
-            Review by: 2026-06-01
-        </notes>
-        <packageUrl regex="true">^pkg:maven/org\.scala-lang/.*$</packageUrl>
-        <cpe>cpe:/a:scala-lang:scala</cpe>
-    </suppress>
-
-    <!-- Test-only dependencies -->
-    <suppress>
-        <notes>
-            Test dependency only - not included in production build.
-            Review by: 2026-06-01
-        </notes>
-        <packageUrl regex="true">^pkg:maven/org\.scalatest/.*$</packageUrl>
-        <vulnerabilityName regex="true">.*</vulnerabilityName>
-    </suppress>
-
 </suppressions>
