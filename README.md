@@ -43,7 +43,7 @@ admin UI under **API Docs** (`/admin/api-docs`).
 | `RAG` pipeline (`RAG.queryWithAnswer`, `RAGConfig`) | Search and answer generation, with per-call completion options (temperature), a minimum similarity (`RAGQueryOptions`), `[n]` citations and chat `history`; pipelines are pooled by their settings (`PipelinePool`). |
 | `ReliableClient` | Retries and a circuit breaker around every answer-model call. |
 | Streaming answers (`RAG.queryWithAnswerStreaming`) | `/query/stream` and the chat message stream: the contexts, then the answer as the LLM generates it, as Server-Sent Events. |
-| Pre-chunked ingest (`RAG.ingestChunks`, `ingestChunksWithPermissions`) | Each document is chunked once, with its collection's chunking, and llm4s embeds and indexes those chunks. |
+| Pre-chunked ingest (`RAG.ingestChunks`, `SearchIndex.moveDocument`) | Each document is chunked once, with its collection's chunking, and llm4s indexes those chunks, replacing the document's previous version safely. |
 | PostgreSQL hybrid search (pgvector + full-text) and `FusionStrategy` | Default search mode with RRF or weighted fusion. |
 | Permission-aware `PgSearchIndex`, `PrincipalStore`, collections | Users, groups and collection permissions; permission-filtered hybrid retrieval, with the same fusion, reranking and query rewriting. |
 | Rerankers (`CohereReranker`, LLM reranking) and `LLMQueryRewriter` | `RAG_RERANKING_STRATEGY`, `RAG_QUERY_TRANSFORM`. |

@@ -3,12 +3,17 @@ package org.llm4s.ragbox.service
 import cats.effect.IO
 import cats.syntax.all._
 import org.llm4s.chunking.{ChunkerFactory, DocumentChunker}
-import org.llm4s.llmconnect.LLMClient
+import org.llm4s.error.EmbeddingError
+import org.llm4s.llmconnect.{EmbeddingClient, LLMClient}
+import org.llm4s.llmconnect.config.EmbeddingModelConfig
+import org.llm4s.llmconnect.model.EmbeddingRequest
 import org.llm4s.llmconnect.spi.ProviderRegistry
 import org.llm4s.model.ModelRegistryService
 import org.llm4s.rag.RAG
 import org.llm4s.rag.RAG.RAGConfigOps
+import org.llm4s.rag.embed.EmbeddingBatching
 import org.llm4s.rag.permissions.SearchIndex
+import org.llm4s.types.ProviderModelTypes.ProviderId
 import org.llm4s.types.Result
 import org.llm4s.ragbox.config.{AppConfig, RuntimeSettings}
 import org.llm4s.ragbox.model.RuntimeConfig
@@ -194,6 +199,37 @@ final class RagPipelines(
             Llm4sPipeline.chunker(strategy, config, providerRegistry)
           }).map(chunker => chunkers.putIfAbsent(strategy, chunker).getOrElse(chunker))
       }
+    }
+
+  // The embedder, once built
+  private val embedder = new AtomicReference[Option[(EmbeddingClient, EmbeddingModelConfig)]](None)
+
+  /**
+   * Embed a document's chunks as a pipeline does (same provider, model and batching), for
+   * `SearchIndex.moveDocument`, which takes chunks already embedded.
+   */
+  def embed(texts: Seq[String]): IO[Seq[Array[Float]]] =
+    IO(embedder.get).flatMap {
+      case Some(built) => IO.pure(built)
+      case None =>
+        blockingResult(modelRegistry.flatMap { registry =>
+          given ModelRegistryService = registry
+          Llm4sPipeline.embedder(config, providerRegistry)
+        }).flatTap(built => IO(embedder.set(Some(built))))
+    }.flatMap { case (client, model) =>
+      blockingResult(EmbeddingBatching.default.embedAll(texts) { batch =>
+        client.embed(EmbeddingRequest(batch, model)).flatMap { response =>
+          Either.cond(
+            response.embeddings.size == batch.size,
+            response.embeddings.map(_.map(_.toFloat).toArray),
+            EmbeddingError(
+              None,
+              s"Embedding provider returned ${response.embeddings.size} embeddings for ${batch.size} texts",
+              client.providerId.getOrElse(ProviderId(config.embedding.providerId))
+            )
+          )
+        }
+      }((error, _, _) => error))
     }
 
   /** Close the pipelines, each once the requests using it finish. */

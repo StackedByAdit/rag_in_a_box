@@ -159,4 +159,32 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       }
     }.unsafeRunSync()
   }
+
+  it should "keep a changed document's indexed version when embedding it fails, and update it on the next run" in withContainers { pg =>
+    Seq[(DatabaseConfig, FakeEmbeddings) => cats.effect.Resource[IO, RAGService]](
+      (db, e) => plainService(db, e),
+      (db, e) => permissionService(db, e)
+    ).foreach { mkService =>
+      val alpha = sourceDir("a1.txt" -> alphaText)
+      val embeddings = FakeEmbeddings()
+      mkService(freshDatabase(pg), embeddings).use { service =>
+        IO {
+          val ingestion = IngestionService(service, ingestionConfig("alpha" -> alpha))
+          def indexed = service.listDocumentEntries.unsafeRunSync()
+            .flatMap(e => service.getDocumentChunks(e.documentId).unsafeRunSync()).flatMap(_.chunks.map(_.content))
+          ingestion.runAll().unsafeRunSync()
+
+          Files.writeString(alpha.resolve("a1.txt"), alphaText2)
+          embeddings.failing = true
+          val failed = ingestion.runAll().unsafeRunSync()
+          embeddings.failing = false
+          failed.map(r => (r.documentsFailed, r.documentsDeleted)) shouldBe Seq((1, 0))
+          indexed shouldBe Seq(alphaText)
+
+          ingestion.runAll().unsafeRunSync().map(counts) shouldBe Seq((0, 1, 0, 0, None))
+          indexed shouldBe Seq(alphaText2)
+        }
+      }.unsafeRunSync()
+    }
+  }
 }

@@ -298,8 +298,9 @@ without permissions) are moved into it, so they become searchable.
 
 ### Moving documents and changing access
 
-Upserting a document with a different `collection` moves it: its vectors are removed from the
-old collection. Upserting with a different `readableBy` re-applies the access list even when
+Upserting a document with a different `collection` moves it: in one transaction, its vectors are
+written to the new collection and removed from the old one. If the move fails, the document stays
+where it was. Upserting with a different `readableBy` re-applies the access list even when
 the content is unchanged.
 
 ---

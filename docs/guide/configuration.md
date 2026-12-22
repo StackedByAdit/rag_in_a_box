@@ -661,6 +661,8 @@ All `/api/v1/ingest/*` endpoints are administrator-only (`403` for anyone else).
 - **Unchanged documents are not re-embedded,** including after a restart. Content hashes are
   kept in PostgreSQL. Documents deleted at a source while the server was down are removed on
   that source's next run.
+- **A document that fails to update keeps its indexed version** when it cannot be read or
+  embedded. The source's next run tries it again.
 - **Source names must stay stable.** A source's `name` identifies its documents. If you rename
   a source, its previously ingested documents are no longer removed automatically.
 - **Hidden and build directories are skipped** by directory sources: names starting with `.`,

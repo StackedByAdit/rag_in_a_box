@@ -176,9 +176,12 @@ or plain path, so routes never branch on the mode.
 
 - **Ingest**: chunk the document once, with the chunking its collection resolves to
   (`CollectionConfigRegistry.getEffective`: file-type override → collection config → runtime
-  settings), embed the chunks, write them to llm4s (`SearchIndex.ingest` in permission mode, the
-  pipeline otherwise), record the document and its content hash in the **`DocumentRegistry`**
-  and its chunks in the **`ChunkStore`** (for visibility). Unchanged content is skipped.
+  settings), embed the chunks, write them to llm4s (`SearchIndex.moveDocument` in permission
+  mode, `RAG.ingestChunks` otherwise), then record its chunks in the **`ChunkStore`** (for
+  visibility) and the document with its content hash in the **`DocumentRegistry`**. Unchanged
+  content is skipped. An update deletes nothing before the new version is embedded, so when
+  embedding fails the old version stays searchable. While the stores change, the registered hash
+  is `incomplete`, so an update that stops part way is indexed again by the next upsert.
 - **Query**: `RAG.queryWithAnswer` (`queryWithPermissionsAndAnswer` in permission mode) through a
   pooled pipeline, with the call's own top-K and completion options (the temperature), inside
   `QueryMetricsTracing.collect`, which attributes llm4s trace events (stage durations, embedding

@@ -142,8 +142,8 @@ object Llm4sPipeline {
 
   /**
    * The embedding client and model ragbox embeds with outside a pipeline: for the semantic
-   * chunker, which embeds sentences to find its boundaries. Built the way llm4s's `RAG` builds
-   * its own.
+   * chunker, which embeds sentences to find its boundaries, and for permission-mode ingests
+   * ([[RagPipelines.embed]]). Built the way llm4s's `RAG` builds its own.
    */
   def embedder(config: AppConfig, registry: ProviderRegistry)(using ModelRegistryService): Result[(EmbeddingClient, EmbeddingModelConfig)] = {
     val id = registry.canonicalEmbeddingId(config.embedding.providerId)
