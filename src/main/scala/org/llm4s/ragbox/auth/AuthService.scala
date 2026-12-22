@@ -6,6 +6,7 @@ import io.circe.generic.semiauto._
 import io.circe.parser._
 import io.circe.syntax._
 import org.llm4s.ragbox.config.{AuthConfig, AuthMode, PasswordPolicy}
+import org.llm4s.ragbox.db.ConnectionPool
 import org.typelevel.log4cats.Logger
 import org.typelevel.log4cats.slf4j.Slf4jLogger
 
@@ -95,8 +96,9 @@ class AuthService(
       ).flatMap { adminPassword =>
         userRegistry.count().flatMap {
           case 0 =>
-            hash(adminPassword).flatMap(userRegistry.create(adminUsername, _, UserRole.Admin)).flatMap { user =>
-              logger.info(s"Created admin user '${user.username}' (password from ADMIN_PASSWORD)")
+            hash(adminPassword).flatMap(createUnlessExists(adminUsername, _, UserRole.Admin)).flatMap {
+              case Some(_) => logger.info(s"Created admin user '$adminUsername' (password from ADMIN_PASSWORD)")
+              case None => logger.info(s"Admin user '$adminUsername' was just created by another server")
             }
           case _ =>
             userRegistry.getByUsername(adminUsername).flatMap {
@@ -207,9 +209,16 @@ class AuthService(
         case Right(_) =>
           userRegistry.exists(username).flatMap {
             case true => IO.pure(Left("Username already exists"))
-            case false => hash(password).flatMap(userRegistry.create(username, _, role)).map(Right(_))
+            case false =>
+              hash(password).flatMap(createUnlessExists(username, _, role)).map(_.toRight("Username already exists"))
           }
       }
+
+  /** Create a user; `None` if the username is taken, also when another request or server just took it. */
+  private def createUnlessExists(username: String, passwordHash: String, role: UserRole): IO[Option[User]] =
+    userRegistry.create(username, passwordHash, role).map(Option(_)).recover {
+      case e if ConnectionPool.isUniqueViolation(e) => None
+    }
 
   /**
    * Change user password.

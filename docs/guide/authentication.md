@@ -191,7 +191,8 @@ export JWT_SECRET=$(openssl rand -base64 32)
 ```
 
 On first start (no users yet) an `admin` user (`ADMIN_USERNAME`) is created with
-`ADMIN_PASSWORD`. No account is ever created with a default password, and none is created in
+`ADMIN_PASSWORD`. When several replicas start together, one of them creates it; give them all the
+same `ADMIN_USERNAME` and `ADMIN_PASSWORD`. No account is ever created with a default password, and none is created in
 open or oauth mode. Basic mode refuses to start unless `ADMIN_PASSWORD` is set, is at least
 `PASSWORD_MIN_LENGTH` (12) characters, and is not `admin` or a template placeholder
 (`CHANGE_ME`, `REPLACE-ME`, ...); `JWT_SECRET` must be 32+ characters and not a placeholder.
