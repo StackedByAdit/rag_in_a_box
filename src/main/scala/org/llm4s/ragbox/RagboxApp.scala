@@ -226,7 +226,7 @@ object RagboxApp {
             "AUTH_MODE=oauth needs permission-based RAG (the PostgreSQL SearchIndex), which is unavailable"
           )))
           client <- httpClient
-          sessions <- Resource.eval(SessionRegistry.create(oauth.sessionStorage, Some(pool)))
+          sessions <- Resource.eval(SessionRegistry.create(oauth.sessionStorage, Some(pool), oauth.stateTtl))
           validator <- Resource.eval(OidcTokenValidatorImpl.create(oauth.provider, oauth.claimMapping))
           claimMapper <- Resource.eval(ClaimMapperImpl.create(principals, oauth.claimMapping))
           service <- Resource.eval(OidcServiceImpl.create(oauth, client, validator, sessions, claimMapper))

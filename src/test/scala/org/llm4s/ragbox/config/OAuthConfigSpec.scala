@@ -178,12 +178,12 @@ class OAuthConfigSpec extends AnyFlatSpec with Matchers {
 
   "SessionRegistry.create" should "build an in-memory registry for memory storage" in {
     import cats.effect.unsafe.implicits.global
-    SessionRegistry.create(OAuthSessionStorage.Memory, None).unsafeRunSync() shouldBe a[InMemorySessionRegistry]
+    SessionRegistry.create(OAuthSessionStorage.Memory, None, 300).unsafeRunSync() shouldBe a[InMemorySessionRegistry]
   }
 
   it should "fail for postgres storage without a database pool" in {
     import cats.effect.unsafe.implicits.global
-    val result = SessionRegistry.create(OAuthSessionStorage.Postgres, None).attempt.unsafeRunSync()
+    val result = SessionRegistry.create(OAuthSessionStorage.Postgres, None, 300).attempt.unsafeRunSync()
     result.left.toOption.get shouldBe a[OidcError.ConfigurationError]
   }
 
