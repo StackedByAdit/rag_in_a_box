@@ -506,7 +506,7 @@ paths:
     get:
       tags: [Documents]
       summary: List documents
-      description: "Auth: authenticated; access tokens need `documents:read`. Only documents in visible collections are listed."
+      description: "Auth: authenticated; access tokens need `documents:read`. Only documents the caller can read (by collection and `readableBy`) are listed and counted."
       parameters:
         - $ref: '#/components/parameters/Page'
         - name: pageSize
@@ -568,7 +568,8 @@ paths:
       summary: Delete several documents, or every document
       description: |
         - With a `BatchDeleteRequest` body: delete the listed documents (authenticated; access
-          tokens need `documents:write`; every document must be in an accessible collection).
+          tokens need `documents:write`). If the caller cannot read one of them (by collection and
+          `readableBy`), the answer is a 403 and nothing is deleted.
         - With `?all=true` and no body: delete every document. Auth: admin.
 
         Anything else (no body and no `all=true`, a malformed body, or both) is a 400.
@@ -653,7 +654,8 @@ paths:
       summary: Get a document's metadata
       description: |
         Auth: authenticated; access tokens need `documents:read`. Returns registry metadata;
-        chunk content is served by `GET /api/v1/visibility/chunks/{docId}`.
+        chunk content is served by `GET /api/v1/visibility/chunks/{docId}`. A document the caller
+        cannot read (by collection and `readableBy`) is a 404.
       responses:
         '200':
           description: Document
@@ -675,7 +677,8 @@ paths:
         The document is re-indexed only if its content hash changed. It belongs to the sync
         source `source` (default `api`), whose `POST /sync` may prune it. A `source` that is an
         ingestion source's name (a configured source, `api:url` or `api:directory:*`) is a 409:
-        the two would prune each other's documents.
+        the two would prune each other's documents. If the document exists and the caller cannot
+        read it (by collection and `readableBy`), the answer is a 403.
       requestBody:
         required: true
         content:
@@ -706,7 +709,7 @@ paths:
     delete:
       tags: [Documents]
       summary: Delete a document
-      description: "Auth: authenticated; access tokens need `documents:write` and access to its collection."
+      description: "Auth: authenticated; access tokens need `documents:write`. 403 if the caller cannot read the document (by collection and `readableBy`)."
       responses:
         '204':
           description: Deleted

@@ -87,7 +87,7 @@ sub-collections** (`confluence/ENG` also allows `confluence/ENG/api`):
 
 ### Data visibility
 
-Collection permissions (`queryableBy`) apply to people. An access token is limited by its scopes
+Collection permissions (`queryableBy`) and document readers (`readableBy`) apply to people. An access token is limited by its scopes
 and its `collections` restriction instead: within them it sees every document. Give query tokens
 a collection restriction if they must not see everything.
 

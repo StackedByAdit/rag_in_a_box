@@ -249,6 +249,7 @@ WebSocket endpoint only, the token may also be passed as `?access_token=`.
 }
 ```
 
+For a change to an existing document in such a collection it is `Not allowed to use document '<id>'`.
 For queries the message is `Access token is restricted to collections ...; pattern '...' is not within them`.
 
 A collection-restricted token cannot query all collections (`*`): pass a `collection` inside

@@ -260,4 +260,4 @@ Other messages: `Invalid API key`, `Invalid, revoked or expired access token`,
 
 Other messages: `Access token is missing the '<scope>' scope`,
 `Access token needs the 'admin' scope for this endpoint`,
-`Not allowed to use collection '<name>'`.
+`Not allowed to use collection '<name>'`, `Not allowed to use document '<id>'`.

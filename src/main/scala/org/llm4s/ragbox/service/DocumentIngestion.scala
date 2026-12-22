@@ -17,6 +17,7 @@ import org.llm4s.ragbox.store.ChunkStore
 import java.security.MessageDigest
 import java.time.Instant
 import javax.sql.DataSource
+import scala.util.Using
 
 /**
  * Writing documents: ingest, upsert, delete and prune, keeping the llm4s indexes, the chunk store
@@ -495,6 +496,23 @@ final class DocumentIngestion(
               } yield migrated
             }.flatMap(result => IO.fromEither(result.left.map(e => new RuntimeException(e.message))))
         }
+    }
+
+  /**
+   * Permission mode: give registry entries with no readers the ones their vectors have. Servers
+   * from before the registry recorded readers left entries like that, and the document endpoints
+   * would take them as readable by anyone in the collection.
+   */
+  def restoreReaders: IO[Int] =
+    dataSource.fold(IO.pure(0)) { ds =>
+      ConnectionPool.withConnection(ds) { conn =>
+        Using.resource(conn.createStatement())(_.executeUpdate(
+          s"""UPDATE document_registry r SET readable_by = v.readable_by
+             |FROM ${config.database.tableName} v
+             |WHERE r.document_id = v.metadata->>'docId' AND r.readable_by = '{}'
+             |  AND cardinality(v.readable_by) > 0""".stripMargin
+        ))
+      }
     }
 }
 

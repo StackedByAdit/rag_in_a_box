@@ -139,7 +139,8 @@ collections, documents and chat sessions they may see, and get 404 for the rest.
 **Retrieval permissions** come from llm4s: in permission mode every query runs with the caller's
 `UserAuthorization` (`auth/PermissionContext`), built from the principal's user and groups, so
 the search index only returns chunks from collections whose `queryableBy` admits them and
-documents whose `readableBy` does. Administrators query unrestricted.
+documents whose `readableBy` does. Administrators query unrestricted. The document endpoints apply
+the same rule to registry entries (`DocumentRoutes.accessFilter`, `DocumentEntry.readableTo`).
 
 ## RAG pipeline
 

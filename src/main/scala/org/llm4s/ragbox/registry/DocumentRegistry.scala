@@ -2,6 +2,8 @@ package org.llm4s.ragbox.registry
 
 import cats.effect.IO
 import cats.syntax.all._
+import org.llm4s.rag.permissions.UserAuthorization
+
 import java.time.Instant
 
 /**
@@ -17,8 +19,9 @@ import java.time.Instant
  * @param updatedAt When the document was last updated
  * @param readableBy Principal ids (llm4s `PrincipalId.value`) the document's vectors were
  *                   restricted to when ingested in permission mode; empty means "inherit from
- *                   the collection". Part of the upsert change check, so an access-list-only
- *                   change is re-applied.
+ *                   the collection". Decides who may see and change the document (see
+ *                   [[readableTo]]), and part of the upsert change check, so an
+ *                   access-list-only change is re-applied.
  * @param sourceId The configured ingestion source that owns the document, if any. A source's
  *                 sync removes only documents it owns, so sources never delete each other's
  *                 documents (or ones uploaded through the API).
@@ -33,7 +36,16 @@ final case class DocumentEntry(
   updatedAt: Instant,
   readableBy: Set[Int] = Set.empty,
   sourceId: Option[String] = None
-)
+) {
+
+  /**
+   * Whether the document's own access list admits `auth`; its collection must admit it too. This is
+   * llm4s's search rule (`PgSearchIndex.permissionFilter`), in SQL
+   * `readable_by = '{}' OR readable_by && ?` with `auth.asSeq`, and no condition for an administrator.
+   */
+  def readableTo(auth: UserAuthorization): Boolean =
+    auth.isAdmin || readableBy.isEmpty || auth.asSeq.exists(readableBy.contains)
+}
 
 /**
  * A page of document entries and how many match in all.

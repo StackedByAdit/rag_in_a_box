@@ -205,7 +205,7 @@ Error responses are JSON with this shape:
 | 400 | `bad_request`, `validation_failed` | Invalid request body (malformed JSON, a missing or mistyped field; `details` names it) or query parameter (`details` names it, e.g. `Invalid 'page': abc`) |
 | 400 | `configuration_error` | Answer generation requested but no LLM is configured |
 | 401 | `unauthorized` | Missing or invalid credentials |
-| 403 | `forbidden` | Not an administrator, missing token scope, or collection outside a token's restriction |
+| 403 | `forbidden` | Not an administrator, missing token scope, collection outside a token's restriction, or a change to a document the caller cannot read |
 | 404 | `not_found` | Resource not found, not visible to the caller, or an id that cannot exist (e.g. a query-log id that is not a UUID) |
 | 409 | `conflict` | The request conflicts with the current state: an existing collection, an ingestion run already in progress |
 | 415 | `unsupported_media_type` | The body is not JSON where JSON is expected |

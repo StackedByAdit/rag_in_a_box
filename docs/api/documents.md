@@ -123,7 +123,7 @@ Create or update a document by ID (idempotent).
 PUT /api/v1/documents/:id
 ```
 
-**Auth:** As [Upload Document](#upload); when the document already exists, its current collection must be allowed too.
+**Auth:** As [Upload Document](#upload); when the document already exists, the caller must be able to [read it](#permissions) too (`403` otherwise).
 
 ### Path Parameters
 
@@ -181,7 +181,7 @@ List documents, most recently updated first, with optional filtering and paginat
 GET /api/v1/documents
 ```
 
-**Auth:** Authenticated; access tokens need `documents:read`. Only documents in collections the caller may use are listed.
+**Auth:** Authenticated; access tokens need `documents:read`. Only documents the caller can [read](#permissions) are listed and counted.
 
 ### Query Parameters
 
@@ -233,7 +233,7 @@ available to administrators from `GET /api/v1/visibility/chunks/:id`.
 GET /api/v1/documents/:id
 ```
 
-**Auth:** Authenticated; access tokens need `documents:read`. Documents in collections the caller may not use answer `404`.
+**Auth:** Authenticated; access tokens need `documents:read`. Documents the caller cannot [read](#permissions) answer `404`.
 
 ### Path Parameters
 
@@ -244,7 +244,7 @@ GET /api/v1/documents/:id
 ### Response
 
 Same shape as an entry in the list response above. Returns `404 Not Found` if
-the document doesn't exist.
+the document doesn't exist or the caller cannot read it.
 
 ---
 
@@ -256,7 +256,7 @@ Delete a specific document.
 DELETE /api/v1/documents/:id
 ```
 
-**Auth:** Authenticated; access tokens need `documents:write`; the document's collection must be allowed.
+**Auth:** Authenticated; access tokens need `documents:write`; the caller must be able to [read the document](#permissions) (`403` otherwise).
 
 ### Path Parameters
 
@@ -284,7 +284,7 @@ Delete a specific set of documents by ID.
 DELETE /api/v1/documents
 ```
 
-**Auth:** Authenticated; access tokens need `documents:write`; every listed document's collection must be allowed.
+**Auth:** Authenticated; access tokens need `documents:write`; the caller must be able to [read every listed document](#permissions) that exists.
 
 ### Request Body
 
@@ -318,6 +318,7 @@ curl -X DELETE http://localhost:8080/api/v1/documents \
 |--------|------|
 | `400` | The body is missing, is not valid JSON, or does not match the schema (e.g. a misspelled `documentIds`) |
 | `400` | `documentIds` is empty or has more than 1000 entries |
+| `403` | The caller cannot read one of the documents; nothing is deleted (also for a dry run) |
 
 A missing or malformed body **never** clears the index.
 
@@ -426,7 +427,13 @@ Specify principals who can read the document:
 ```
 
 `readableBy` only applies in permission mode (PostgreSQL search index available). If it is
-empty or omitted, the document is readable by whoever may query its collection.
+empty or omitted, the document is readable by whoever may query its collection. Otherwise a user
+must be named in it, or be in a group that is, and also may query the collection.
+
+A user who cannot read a document gets `404` for it and does not see it in lists; changing or
+deleting it, or upserting its id, answers `403`. Administrators read every document, and access
+tokens every document in their collection restriction. See the
+[permissions guide](/guide/permissions#limiting-who-can-read-a-document).
 
 ### Collection Path
 

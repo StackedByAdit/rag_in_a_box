@@ -16,7 +16,8 @@ RAG in a Box supports permission-based access control through:
 
 - **Principals**: Users and groups that can be granted access
 - **Collections**: Hierarchical organization of documents
-- **Permissions**: Control which principals can query which collections
+- **Permissions**: Control which principals can query which collections (`queryableBy`) and,
+  within a collection, which can read a document (`readableBy`)
 
 When permissions are enabled, search results are automatically filtered to only include documents the user has access to.
 
@@ -232,8 +233,12 @@ sets (and overwrites) these headers.
 - Queries, search and chat only retrieve from collections the user may query.
 - `GET /api/v1/collections`, `GET /api/v1/collections/{path}` and `/collections/accessible`
   only show those collections; others answer `404`.
-- Document listings and details only include documents in those collections, and documents can
-  only be created, changed or deleted there (`403` otherwise).
+- Documents follow the same rule as search: a user can read a document if they may query its
+  collection **and** its `readableBy` is empty or names them or one of their groups (see
+  [Limiting who can read a document](#limiting-who-can-read-a-document)). Listings and their
+  totals leave other documents out, and `GET /api/v1/documents/{id}` answers `404` for them.
+- Documents can only be created in collections the user may query, and only documents they can
+  read can be changed or deleted (`403` otherwise).
 - Administrative endpoints answer `403`: creating/deleting collections and changing their
   permissions, principals, runtime and collection configuration, experiments, ingestion,
   `DELETE /api/v1/documents?all=true`, users, tokens, the sync API, `/visibility/*` and
@@ -294,7 +299,38 @@ A document uploaded without a `collection` - and every document from a configure
 source, unless its `metadata` sets `collection` - goes into the `default` collection. It is
 public (queryable by everyone) and is created at startup if it does not exist. At the same
 startup, vectors stored without a collection (for example by a server that previously ran
-without permissions) are moved into it, so they become searchable.
+without permissions) are moved into it, so they become searchable. Documents indexed by a version
+that did not yet record `readableBy` for the document endpoints get it from their vectors then too.
+
+### Limiting who can read a document
+
+`readableBy` narrows a document to some of the people who may query its collection:
+
+```bash
+curl -X PUT http://localhost:8080/api/v1/documents/salary-review \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": "Salary review...",
+    "collection": "company/hr",
+    "readableBy": ["user:alice@example.com", "group:hr-leads"]
+  }'
+```
+
+An empty or omitted `readableBy` means everyone who may query the collection. It never widens
+access: a principal it names still needs access to the collection (and the collections above it).
+
+For a user it does not admit, the document does not exist when reading (`404`, absent from lists,
+totals, search and answers), and changing or deleting it is refused with `403`. That includes
+upserting its id, so nobody can replace a document they cannot read; as with any id you choose
+yourself, the refusal does tell the caller that the id is taken. A batch delete that lists such a
+document is refused as a whole.
+
+Anyone who can read a document can also change it, including its `readableBy`. An upsert replaces
+the list: leaving `readableBy` out opens the document to the whole collection.
+
+`readableBy` applies to people. Administrators see every document, and an
+[access token](access-tokens.md#data-visibility) sees every document within its scopes and
+collection restriction.
 
 ### Moving documents and changing access
 

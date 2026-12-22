@@ -509,6 +509,8 @@ object RAGService {
       _ <- IO.whenA(migrated > 0)(
         IO(logger.info(s"Migrated $migrated vectors without a collection into '$DefaultCollection'"))
       )
+      restored <- service.documents.restoreReaders
+      _ <- IO.whenA(restored > 0)(IO(logger.info(s"Restored the readers of $restored documents in the document registry")))
       _ <- warmUp(service)
     } yield service
 
