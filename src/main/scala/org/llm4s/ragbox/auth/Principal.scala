@@ -1,5 +1,7 @@
 package org.llm4s.ragbox.auth
 
+import org.llm4s.ragbox.registry.CollectionScope
+
 /**
  * How a request was authenticated.
  *
@@ -68,8 +70,11 @@ final case class Principal(
    * Only access tokens can be restricted to collections. A restriction entry also covers its
    * descendants: a token limited to `confluence/ENG` may use `confluence/ENG/api`.
    */
-  def canAccessCollection(collection: String): Boolean =
-    collections.forall(_.exists(allowed => collection == allowed || collection.startsWith(allowed + "/")))
+  def canAccessCollection(collection: String): Boolean = collectionScope(collection)
+
+  /** The collections [[canAccessCollection]] admits. */
+  def collectionScope: CollectionScope =
+    collections.fold(CollectionScope.All)(CollectionScope.Under(_))
 
   /**
    * Whether every collection matched by a query `pattern` is one this principal may access.

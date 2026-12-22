@@ -175,7 +175,7 @@ class SourceSyncSpec extends AnyFlatSpec with Matchers with PgVectorFixture {
       mkService(freshDatabase(pg), embeddings).use { service =>
         IO {
           val ingestion = IngestionService(service, ingestionConfig("alpha" -> alpha))
-          def indexed = service.listDocumentEntries.unsafeRunSync()
+          def indexed = service.getDocumentRegistry.listEntries().unsafeRunSync()
             .flatMap(e => service.getDocumentChunks(e.documentId).unsafeRunSync()).flatMap(_.chunks.map(_.content))
           ingestion.runAll().unsafeRunSync()
 
