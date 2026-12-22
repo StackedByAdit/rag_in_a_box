@@ -518,6 +518,15 @@ See [troubleshooting.md](troubleshooting.md) for common issues and solutions.
 
 ## Upgrading
 
+### Directory ingestion through the API
+
+The directory ingestion API now uses the normalised absolute path as the source ID.
+If you used a relative path or a path with a trailing slash or `.` segment,
+run a final sync with each original path and its usual file patterns before upgrading.
+This removes entries for files already deleted from disk. After the upgrade, a sync
+can update ownership only for files it still finds. Remove any stale entries left
+under an old source ID manually.
+
 ### Minor Versions
 
 ```bash

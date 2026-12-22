@@ -117,6 +117,20 @@ class IngestionServiceSpec extends AnyFlatSpec with Matchers {
     events.asScala.toList.map(e => (e.source, e.status)) shouldBe List("db" -> "running", "db" -> "failed")
   }
 
+  it should "publish start and failure events for a refused directory" in {
+    import scala.jdk.CollectionConverters._
+    val events = new java.util.concurrent.ConcurrentLinkedQueue[IngestionEvent]()
+    val service = IngestionService(new MockRAGService(), oneFileSource(), e => IO(events.add(e)).void)
+    val path = "docs/../other"
+    val error = service.ingestDirectory(path).attempt.unsafeRunSync().left.toOption.get
+
+    error shouldBe a[IngestionRequestRejected]
+    events.asScala.toList shouldBe List(
+      IngestionEvent.started(path),
+      IngestionEvent(path, "failed", 1.0, Some(error.getMessage))
+    )
+  }
+
   it should "not fail ingestion when the event listener fails" in {
     val failing = IngestionConfig(
       enabled = true,

@@ -66,7 +66,8 @@ POST /api/v1/ingest/directory
 The path must be inside an allowed root (`INGEST_ALLOWED_ROOTS`, comma-separated; by default the
 configured directory sources such as `INGEST_DIR`). With no allowed roots the endpoint is
 disabled. Paths are compared after resolving symlinks. A path outside the allowed roots answers
-`400`. `409 Conflict` while another ingest of the same path is running, on any replica.
+`400`. The normalised absolute path identifies the source, so `/data/docs` and `/data/docs/`
+share a sync history. Concurrent requests for the same source return `409 Conflict` on any replica.
 
 ---
 

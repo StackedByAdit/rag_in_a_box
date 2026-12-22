@@ -231,27 +231,41 @@ class ClusterIngestionSpec extends AnyFlatSpec with Matchers with PgVectorFixtur
 
   they should "not run the same one-shot directory ingest at once, but other directories and sources" in withContainers { pg =>
     val db = freshDatabase(pg)
-    val body = Json.obj("path" -> alphaDir.toString.asJson, "patterns" -> Json.arr("*.txt".asJson))
+    def body(path: String) = Some(Json.obj("path" -> path.asJson))
     val test = gate.flatMap { g =>
       (instance(db, g.listener), instance(db)).tupled.use { case (a, b) =>
         for {
           run <- a.ingestDirectory(alphaDir.toString, Set("*.txt")).start
           _ <- g.started.get.timeout(30.seconds)
-          same <- b.ingestDirectory(alphaDir.toString, Set("*.txt")).attempt
-          sameRoute <- post(b, "/api/v1/ingest/directory", Some(body))
+          same <- b.ingestDirectory(alphaDir.resolve(".").toString, Set("*.txt")).attempt
+          sameRoute <- post(b, "/api/v1/ingest/directory", body(s"$alphaDir/"))
+          invalid <- post(b, "/api/v1/ingest/directory", body(s"$betaDir/../${alphaDir.getFileName}"))
           other <- b.ingestDirectory(betaDir.toString, Set("*.txt"))
           sources <- b.runAll()
           _ <- g.release
           result <- run.joinWithNever
-        } yield (same, sameRoute._1, other, sources, result)
+        } yield (same, sameRoute._1, invalid._1, other, sources, result)
       }
     }
-    val (same, sameStatus, other, sources, result) = test.unsafeRunSync()
+    val (same, sameStatus, invalidStatus, other, sources, result) = test.unsafeRunSync()
     conflict(same) should include(s"api:directory:$alphaDir")
     sameStatus shouldBe Status.Conflict
+    invalidStatus shouldBe Status.BadRequest
     other.error shouldBe None
     sources.map(_.error) shouldBe Seq(None, None)
     result.error shouldBe None
+  }
+
+  they should "prune files across equivalent one-shot directory paths" in withContainers { pg =>
+    val dir = sourceDir("prune", "A document removed between directory syncs.")
+    val deleted = instance(freshDatabase(pg)).use { service =>
+      for {
+        _ <- service.ingestDirectory(s"$dir/")
+        _ <- IO.blocking(Files.delete(dir.resolve("prune.txt")))
+        result <- service.ingestDirectory(dir.toString)
+      } yield result.documentsDeleted
+    }.unsafeRunSync()
+    deleted shouldBe 1
   }
 
   "The schedule" should "skip its runs while another instance runs the sources, then run" in withContainers { pg =>

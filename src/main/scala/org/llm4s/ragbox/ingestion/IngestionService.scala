@@ -252,7 +252,7 @@ class IngestionService(
     recursive: Boolean,
     metadata: Map[String, String],
     maxDepth: Int
-  ): IO[DocumentLoader] =
+  ): IO[DirectoryLoader] =
     IO.blocking {
       for {
         extensions <- PathPolicy.checkPatterns(patterns)
@@ -460,10 +460,10 @@ class IngestionService(
   /**
    * Ingest a single directory (one-shot, not using config).
    *
-   * Synced as its own source, `api:directory:<path>`: files removed from the directory since the
-   * last one-shot ingest of the same path are removed, and nothing else is. Fails with
-   * [[IngestionAlreadyRunning]] while another one-shot ingest of the same path is running, on
-   * any instance; it may run alongside a run of the configured sources.
+   * The source ID is `api:directory:` followed by the normalised absolute path. Equivalent
+   * paths share a sync history, so each run removes missing files owned by that source.
+   * Fails with [[IngestionAlreadyRunning]] while another instance or this one is ingesting
+   * the same source. Configured sources can run concurrently.
    */
   def ingestDirectory(
     path: String,
@@ -472,13 +472,15 @@ class IngestionService(
     metadata: Map[String, String] = Map.empty
   ): IO[IngestionResult] =
     IO.realTimeInstant.flatMap { startTime =>
-      val sourceId = s"api:directory:$path"
-      clusterExclusively(Seq(sourceId)) {
-        reporting(path) {
-          confinedDirectoryLoader(path, patterns, recursive, metadata + ("source" -> "api"), maxDepth = 10).flatMap {
-            loader => syncSource(sourceId, path, "directory", loader, removeUnlisted = true, startTime)
+      confinedDirectoryLoader(path, patterns, recursive, metadata + ("source" -> "api"), maxDepth = 10).attempt.flatMap {
+        case Left(error) => reporting(path)(IO.raiseError(error))
+        case Right(loader) =>
+          val sourceId = s"api:directory:${loader.path.toAbsolutePath.normalize}"
+          clusterExclusively(Seq(sourceId)) {
+            reporting(path) {
+              syncSource(sourceId, path, "directory", loader, removeUnlisted = true, startTime)
+            }
           }
-        }
       }
     }
 
