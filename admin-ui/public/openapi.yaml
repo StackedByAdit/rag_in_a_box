@@ -1723,7 +1723,8 @@ paths:
       description: |
         Auth: admin. Hot settings (topK, fusionStrategy, rrfK, systemPrompt, llmTemperature)
         apply to the next query; warm settings (chunkingStrategy, chunkSize, chunkOverlap) to
-        documents ingested afterwards. Changes are persisted and recorded in the history.
+        documents ingested afterwards. Other replicas follow within about 5 seconds.
+        Changes are persisted and recorded in the history.
         Invalid values answer 400 with error `validation_failed`.
       requestBody:
         required: true

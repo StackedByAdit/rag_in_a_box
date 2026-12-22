@@ -461,7 +461,9 @@ RAG in a Box supports horizontal scaling with shared PostgreSQL:
 5. `INGEST_SCHEDULE` and `INGEST_ON_STARTUP` are safe on every replica: replicas take a
    PostgreSQL advisory lock per source, so each source is synced by one replica at a time and the
    others skip the run (see [Several replicas](guide/configuration.md#several-replicas))
-6. Scale API replicas:
+6. [Runtime settings](guide/configuration.md#runtime-settings) changed on one replica reach the
+   others within about 5 seconds
+7. Scale API replicas:
 
 ```yaml
 # Kubernetes

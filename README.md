@@ -214,8 +214,8 @@ lists every variable with its default; the
 | `INGEST_SCHEDULE_TZ` | server time zone | Time zone of a cron schedule (`Europe/London`, `UTC`) |
 | `ALLOWED_ORIGINS` | - | CORS origins, also allowed to open `/ws` (same-origin only when unset) |
 
-Runtime settings changed through the API or the admin UI are stored in the database and survive
-restarts.
+Runtime settings changed through the API or the admin UI are stored in the database, survive
+restarts and reach every replica within a few seconds.
 
 ## Python SDK
 

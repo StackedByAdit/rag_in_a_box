@@ -67,6 +67,7 @@ is planned, the [ROADMAP](ROADMAP.md); for how to extend it, [docs/EXTENDING.md]
 6. `RagboxApp.resource` builds the rest (registries, services, OIDC components in oauth mode,
    rate limiters) and assembles the routes; `RagboxApp.httpApp` is what Ember serves. Tests
    build the same `RagboxApp` over a Testcontainers database, so they exercise the real stack.
+   It also starts the periodic check for runtime settings changed on other replicas.
 7. Background tasks under a `Supervisor`: the ingestion schedule and OAuth session cleanup.
    Startup ingestion runs if configured.
 
@@ -209,9 +210,11 @@ rewriting all apply to `queryWithPermissions`.
 - **hot** (next query): `topK`, `fusionStrategy`, `rrfK`, `systemPrompt`, `llmTemperature`;
 - **warm** (documents ingested afterwards): `chunkingStrategy`, `chunkSize`, `chunkOverlap`.
 
-Reads are lock-free (`AtomicReference`); updates are serialised, written to `runtime_config` and
-`config_history` in one transaction, then published. Stored values override the configuration
-file at startup. A change to a pipeline setting retires the old pipeline in the pool.
+Reads are lock-free (`AtomicReference`); updates are serialised across replicas by a table lock,
+applied to the stored settings, written to `runtime_config` and `config_history` in one
+transaction, then published. Stored values override the configuration file. Each replica re-reads
+`runtime_config` every 5 seconds and publishes it if a row changed. A change to a pipeline setting
+retires the old pipeline in the pool.
 
 ## Ingestion
 

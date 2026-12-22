@@ -37,16 +37,13 @@ object RuntimeConfigRoutes {
     case (req @ PUT -> Root / "api" / "v1" / "config" / "runtime") as principal =>
       for {
         request <- req.as[RuntimeConfigUpdateRequest]
-        // First validate
-        validation <- configManager.validate(request)
-        response <- if (validation.valid) {
-          configManager.update(request, changedBy = Some(principal.id)).flatMap(result => Ok(result.asJson))
-        } else {
-          BadRequest(ErrorResponse(
-            error = "validation_failed",
-            message = "Configuration validation failed",
-            details = Some(validation.validations.filter(!_.valid).map(v => s"${v.field}: ${v.error.getOrElse("invalid")}").mkString("; "))
-          ).asJson)
+        response <- configManager.update(request, changedBy = Some(principal.id)).flatMap(result => Ok(result.asJson)).recoverWith {
+          case RuntimeConfigManager.InvalidSettings(validation) =>
+            BadRequest(ErrorResponse(
+              error = "validation_failed",
+              message = "Configuration validation failed",
+              details = Some(validation.validations.filter(!_.valid).map(v => s"${v.field}: ${v.error.getOrElse("invalid")}").mkString("; "))
+            ).asJson)
         }
       } yield response
 

@@ -95,7 +95,9 @@ llm4s knows for each and whether the provider is usable (its API key is set, or 
 ## Runtime Settings {#runtime}
 
 Settings that can change while the server runs. They are stored in PostgreSQL, so they survive
-restarts and are shared by replicas.
+restarts and are shared by replicas: the replica that takes a change applies it to its next
+request, the others within about 5 seconds (see
+[Runtime Settings](/guide/configuration#runtime-settings)).
 
 ```
 GET /api/v1/config/runtime
